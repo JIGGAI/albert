@@ -8,7 +8,12 @@ version = "0.4.6"
 description = "Independent multi-tenant hybrid memory service for AI agents"
 readme = "README.md"
 requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "JIGGAI" }]
+classifiers = [
+  "License :: OSI Approved :: Apache Software License",
+]
 dependencies = [
   "alembic>=1.16,<2",
   "cryptography>=43,<51",

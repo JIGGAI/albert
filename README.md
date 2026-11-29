@@ -567,3 +567,8 @@ security audit and is not a compliance-certified public service;
 
 Albert is a standalone system with its own infrastructure, credentials,
 database and identity.
+
+## License
+
+Albert is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE)
+for attribution information.
