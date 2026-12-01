@@ -109,6 +109,9 @@ class ConnectionLink(Base, TimestampMixin):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set for a native-adapter setup link (the agent family it was issued for);
+    # None for a plain connection link. The two are redeemed by different routes.
+    adapter_family: Mapped[str | None] = mapped_column(String(32))
     api_key_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("api_keys.id", ondelete="SET NULL")
     )
@@ -262,9 +265,7 @@ class CaptureEvent(Base, TimestampMixin):
     __tablename__ = "capture_events"
     __table_args__ = (
         UniqueConstraint("session_id", "sequence", name="uq_capture_events_session_sequence"),
-        UniqueConstraint(
-            "session_id", "idempotency_key", name="uq_capture_events_session_key"
-        ),
+        UniqueConstraint("session_id", "idempotency_key", name="uq_capture_events_session_key"),
         Index("ix_capture_events_scope", "organization_id", "workspace_id"),
     )
 
@@ -381,7 +382,9 @@ class ProfileMaterialization(Base, TimestampMixin):
     __tablename__ = "profile_materializations"
     __table_args__ = (
         UniqueConstraint(
-            "organization_id", "workspace_scope", "principal_id",
+            "organization_id",
+            "workspace_scope",
+            "principal_id",
             name="uq_profile_materializations_scope_principal",
         ),
         Index("ix_profile_materializations_scope", "organization_id", "workspace_id"),

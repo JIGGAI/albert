@@ -113,6 +113,7 @@ export const createConnectionLink = (body: {
   capabilities: string[];
   expires_in_seconds: number;
   workspace_id?: string;
+  adapter_family?: "codex" | "claude-code" | "openclaw";
 }) => send<ConnectionLinkRow & { url: string }>("POST", "/connection-links", body);
 export const revokeConnectionLink = (id: string) => send<void>("DELETE", `/connection-links/${id}`);
 export async function listSettingsWorkspaces(): Promise<SettingsWorkspaces> {

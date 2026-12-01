@@ -36,3 +36,32 @@ test("settings issues and revokes a least-privilege key", async ({ page }) => {
   await row.getByRole("button", { name: "Revoke" }).click();
   await expect(row).toContainText("revoked");
 });
+
+test("settings issues a native agent setup link for the standard connect command", async ({ page, request }) => {
+  await page.goto("/settings");
+  const card = page.locator("section", { has: page.getByRole("heading", { name: "Connect an agent" }) });
+  await card.getByLabel("Agent").selectOption("codex");
+  await card.getByLabel("Computer").fill("arthur laptop");
+  const workspace = card.getByLabel("Workspace", { exact: true });
+  if (await workspace.count()) await workspace.selectOption({ label: "Default + shared" });
+  await card.getByRole("button", { name: "Create setup link" }).click();
+
+  const url = new URL((await card.getByTestId("secret").textContent())!);
+  expect(url.pathname).toMatch(/\/onboard\/[A-Za-z0-9_-]{20,}$/);
+  expect([...url.searchParams.keys()]).toEqual(["issuer_key"]);
+  await expect(card.getByTestId("setup-steps")).toContainText("albert-codex-lifecycle connect");
+  await expect(card.getByTestId("setup-steps")).toContainText("pipx install --force");
+
+  const api = process.env.ALBERT_API_URL!;
+  const manifest = await (await request.get(`${api}${url.pathname}/manifest/v2${url.search}`)).json();
+  expect(manifest.identity.issuer).toBe("albert-self-hosted");
+  expect(manifest.adapter.family).toBe("codex");
+  expect(manifest.capabilities).toEqual(["capture.write", "memory.read"]);
+  expect(manifest.signature.algorithm).toBe("Ed25519");
+  // A native link is never redeemed without the signed v2 flow.
+  const v1 = await request.post(`${api}${url.pathname}/redeem`, { data: { agent_name: "x" } });
+  expect(v1.status()).toBe(409);
+
+  await page.reload();
+  await expect(page.getByTestId("links").getByRole("row", { name: /arthur laptop/ })).toContainText("Codex setup");
+});

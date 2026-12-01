@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import secrets
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -86,6 +87,9 @@ class LinkCreate(BaseModel):
         default=LINK_TTL_DEFAULT_SECONDS, ge=LINK_TTL_MIN_SECONDS, le=LINK_TTL_MAX_SECONDS
     )
     workspace_id: UUID | None = None
+    # Set to issue a native-adapter setup link for that agent family, redeemed by
+    # its `albert-*-lifecycle connect` command (see albert.native_links).
+    adapter_family: Literal["claude-code", "codex", "openclaw"] | None = None
 
     _capabilities = field_validator("capabilities")(_validated_capabilities)
 
@@ -229,6 +233,8 @@ def _link_row(link: ConnectionLink, now: datetime, names: dict[UUID, str]) -> di
         **_scope_fields(link.workspace_id, names),
         "id": str(link.id),
         "name": link.name,
+        "kind": "native" if link.adapter_family else "connection",
+        "adapter_family": link.adapter_family,
         "capabilities": sorted(link.capabilities or []),
         "state": _link_state(link, now),
         "created_at": _iso(link.created_at),
@@ -328,6 +334,18 @@ def create_link(
     session: Session = Depends(get_session),
 ) -> dict:
     workspace_id = _issue_scope(session, auth, payload.workspace_id, payload.capabilities)
+    if payload.adapter_family is not None:
+        from albert import native_links
+
+        if workspace_id is None:
+            raise HTTPException(
+                status_code=422, detail="Choose a workspace for a native agent setup link"
+            )
+        if payload.expires_in_seconds > native_links.LINK_TTL_MAX_SECONDS:
+            raise HTTPException(
+                status_code=422, detail="A native agent setup link expires within one hour"
+            )
+        native_links.assert_ready()
     token = secrets.token_urlsafe(32)
     now = datetime.now(UTC)
     link = ConnectionLink(
@@ -338,6 +356,7 @@ def create_link(
         name=payload.name,
         capabilities=payload.capabilities,
         expires_at=now + timedelta(seconds=payload.expires_in_seconds),
+        adapter_family=payload.adapter_family,
     )
     session.add(link)
     session.flush()
@@ -351,13 +370,19 @@ def create_link(
             "name": payload.name,
             "capabilities": payload.capabilities,
             "workspace_id": str(workspace_id) if workspace_id else None,
+            "adapter_family": payload.adapter_family,
         },
     )
     session.commit()
     session.refresh(link)
     base = get_settings().public_base_url.rstrip("/")
     names = _workspace_names(session, auth.organization_id)
-    return {**_link_row(link, now, names), "url": f"{base}/onboard/{token}"}
+    row = {**_link_row(link, now, names), "url": f"{base}/onboard/{token}"}
+    if payload.adapter_family is not None:
+        from albert import native_links
+
+        row.update(native_links.setup_details(payload.adapter_family, row["url"]))
+    return row
 
 
 @settings_router.delete("/connection-links/{link_id}", status_code=204)
@@ -520,7 +545,13 @@ def remove_workspace(
     return delete_workspace(session, auth, workspace, memories, target)
 
 
-def _open_link(session: Session, token: str) -> ConnectionLink:
+def _open_link(session: Session, token: str, *, native: bool = False) -> ConnectionLink:
+    """The open link for a token, of the expected type.
+
+    Native setup links and plain connection links are redeemed by different
+    routes, so a native link never yields a credential without the signed
+    manifest, family binding and compensation receipt, and the reverse.
+    """
     link = session.scalar(
         select(ConnectionLink).where(ConnectionLink.token_hash == _hash_link_token(token))
     )
@@ -528,6 +559,13 @@ def _open_link(session: Session, token: str) -> ConnectionLink:
         raise HTTPException(
             status_code=status.HTTP_410_GONE,
             detail="This connection link is expired, revoked, or already used",
+        )
+    if native and link.adapter_family is None:
+        raise HTTPException(status_code=409, detail="This is not a native agent setup link")
+    if not native and link.adapter_family is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="This is a native agent setup link; redeem it with the agent's connect command",
         )
     return link
 
@@ -564,13 +602,14 @@ def redeem_link(
     *,
     agent_name: str,
     capabilities: list[str] | None,
+    native: bool = False,
 ) -> tuple[APIKey, str, ConnectionLink]:
     """Claim a connection link once and mint the scoped key it promised.
 
     Shared by the /onboard redeem route and the OAuth connector front. Raises the
     same HTTPExceptions the route reports; the caller owns the response shape.
     """
-    link = _open_link(session, token)
+    link = _open_link(session, token, native=native)
     granted = set(link.capabilities or [])
     requested = sorted(granted if capabilities is None else set(capabilities))
     if not requested or not set(requested) <= granted:

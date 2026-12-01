@@ -266,8 +266,8 @@ def test_connect_redeems_a_claude_link_and_records_cloud_identity(tmp_path: Path
     assert values["ALBERT_API_URL"] == REST
     assert values["ALBERT_WORKSPACE_ID"] == "workspace-1"
     marker = json.loads(paths.marker.read_text())
-    assert marker["cloud"]["credential_id"] == "credential-1"
-    assert marker["cloud"]["package_version"] == manifest["adapter"]["package_version"]
+    assert marker["connection"]["credential_id"] == "credential-1"
+    assert marker["connection"]["package_version"] == manifest["adapter"]["package_version"]
     assert "claude-credential" not in paths.marker.read_text() + json.dumps(runner.commands)
 
 

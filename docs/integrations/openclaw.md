@@ -57,6 +57,12 @@ and fresh recall. It commits only after every check passes. Before commit, a
 failure compensates the newly issued credential and restores the prior
 Albert-owned files and complete OpenClaw configuration.
 
+## Connect to a self-hosted Albert with a setup link
+
+A self-hosted Albert issues the same signed setup links: in its console open
+**Settings → Connect an agent**, choose OpenClaw, and run `albert-capture
+connect` with the link. See [Native agent setup links](self-hosted-setup-links.md).
+
 ## Direct self-hosted installation
 
 Cloud links are preferred because they bind identity, revocation, package, and

@@ -11,7 +11,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, st
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from albert import __version__
+from albert import __version__, native_links
 from albert.capture import router as capture_router
 from albert.config import get_settings
 from albert.console import router as console_router
@@ -154,6 +154,7 @@ app.include_router(console_map_router)
 app.include_router(console_ops_router)
 app.include_router(settings_router)
 app.include_router(onboard_router)
+app.include_router(native_links.router)
 app.include_router(oauth_router)
 
 
@@ -302,9 +303,7 @@ def rebuild_own_profile(
     return rebuild_profile(session, auth, auth.principal_id)
 
 
-@app.get(
-    "/v1/profile/status", response_model=ProfileMaterializationStatus, tags=["profiles"]
-)
+@app.get("/v1/profile/status", response_model=ProfileMaterializationStatus, tags=["profiles"])
 def own_profile_status(
     auth: AuthContext = Depends(authenticate),
     session: Session = Depends(get_session),
@@ -706,10 +705,12 @@ def session_start_context(
             organization_id=auth.organization_id,
             allow_absolute_path=False,
         )
-        data = data.model_copy(update={
-            "project_ref": data.project_ref or observed.get("project_id"),
-            "branch_ref": data.branch_ref or observed.get("branch") or observed.get("ref"),
-        })
+        data = data.model_copy(
+            update={
+                "project_ref": data.project_ref or observed.get("project_id"),
+                "branch_ref": data.branch_ref or observed.get("branch") or observed.get("ref"),
+            }
+        )
     # Task and run are ranking signals here, not hard filters: durable project truth
     # remains eligible alongside the most specific current-task evidence.
     request = SearchRequest(

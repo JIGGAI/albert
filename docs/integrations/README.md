@@ -13,6 +13,7 @@ to use memory safely in day-to-day work.
    - [claude.ai connector: web, Desktop and mobile over OAuth](claude-ai-connector.md)
    - [Cursor](cursor.md)
    - [OpenClaw](openclaw.md)
+   - [Native agent setup links on a self-hosted Albert](self-hosted-setup-links.md)
    - [Direct REST clients](rest-client.md)
 3. Copy [the example agent instructions](AGENTS.example.md) into the agent's
    project instructions and tailor the scope names.

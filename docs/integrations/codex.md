@@ -20,6 +20,14 @@ through Cloud. Automation may pass the link with `--link-stdin` or `--link-fd`.
 Review and trust the new hooks in Codex afterwards.
 
 
+## Connect to a self-hosted Albert
+
+A self-hosted Albert issues the same signed setup links. In its console open
+**Settings → Connect an agent**, create one link per computer, and run the
+commands it shows (`albert-codex-lifecycle connect`, then `doctor --smoke`). Each computer gets
+its own revocable credential. See
+[Native agent setup links](self-hosted-setup-links.md).
+
 ## Automatic memory adapter
 
 Albert uses Codex CLI's supported command-hook interface. It does not patch
