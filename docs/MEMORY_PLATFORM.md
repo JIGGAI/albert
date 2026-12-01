@@ -627,7 +627,7 @@ metadata in relational tables.
 6. Reranker policy, including whether hosted deployments enable one by default.
 7. Approval rules for inferred facts, preferences, and relationships.
 8. Single-host resource target and supported scale envelope.
-9. License and contribution model for Albert itself.
+9. Contribution model for Albert itself. Albert is licensed under Apache-2.0.
 10. Hosted-service requirements versus self-hosted-only initial delivery.
 
 These should be resolved through short architecture decision records and
@@ -636,7 +636,7 @@ retrieval/security tests rather than undocumented implementation choices.
 ## 22. Immediate next steps
 
 1. Approve this brief as the initial product boundary.
-2. Choose Albert's license and initial deployment target.
+2. Choose Albert's initial deployment target.
 3. Write ADRs for PostgreSQL/pgvector, graph engine, and job queue.
 4. Create the synthetic evaluation corpus and authorization test matrix.
 5. Scaffold the Phase 1 service, migrations, MCP adapter, worker, and Docker
