@@ -26,7 +26,7 @@ way:
 
 ## Connect a computer
 
-1. In the console, open **Settings → Connect an agent**. Choose the agent, name
+1. In the console, open **Agents → Connect an agent**. Choose the agent, name
    the computer, choose the workspace, and create the link. The default
    capabilities are `capture.write` and `memory.read`.
 2. On that computer, run the three commands the console shows: install the

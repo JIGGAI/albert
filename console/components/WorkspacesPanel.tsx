@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { at, message } from "@/components/SettingsPanel";
+import { at, message } from "@/components/credentials";
 import { createWorkspace, deleteWorkspace, listSettingsWorkspaces, renameWorkspace } from "@/lib/api";
 import { SHARED_LABEL, useConsoleScope } from "@/lib/scope";
 import type { MemoryOutcome, SettingsWorkspace, SettingsWorkspaces } from "@/lib/types";
