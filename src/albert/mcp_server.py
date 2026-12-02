@@ -183,6 +183,14 @@ async def memory_remember(
 ) -> dict[str, Any]:
     """Store an explicit durable memory and queue semantic/graph enrichment.
 
+    memory_type labels what the statement is: fact, decision, lesson, procedure,
+    warning, project_state, or a standing fact about the user, an agent or the
+    organization: identity (who they are, role, team, what they own),
+    preference (how they like things done), goal (an outcome they are working
+    toward) or constraint (a standing rule or limit they operate under). The
+    last four build the principal's standing profile, so use them for anything
+    a future session should know about the person before work starts.
+
     shared=True stores it organization-wide, for every workspace to read; a
     workspace-scoped key needs the memory.write.organization capability.
     """

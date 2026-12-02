@@ -182,3 +182,29 @@ def test_model_output_is_bounded() -> None:
     )
     assert len(result.entities) == classifier.MAX_ENTITIES
     assert len(result.relationships) <= classifier.MAX_RELATIONSHIPS
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("My name is Dana and I am the platform lead for the billing team.", "identity"),
+        ("Dana prefers short PR descriptions and squash merges.", "preference"),
+        ("Our goal this quarter is to move every cell onto the native adapter.", "goal"),
+        ("Agents must open a pull request; never push to main.", "constraint"),
+        ("Danger: this flag wipes the data volume. Must not run it on prod.", "warning"),
+        ("Albert uses PostgreSQL for canonical records.", "fact"),
+    ],
+)
+def test_heuristic_labels_standing_facts(text: str, expected: str) -> None:
+    assert heuristic_classify(text).memory_type == expected
+
+
+def test_default_profile_buckets_are_classifier_types() -> None:
+    # A profile is built only from these types, so the classifier must be able to
+    # emit every one of them or captured conversation can never reach a profile.
+    bucket_types = {
+        memory_type
+        for memory_types in Settings().profile_buckets.values()
+        for memory_type in memory_types
+    }
+    assert bucket_types <= set(classifier.MEMORY_TYPES)
