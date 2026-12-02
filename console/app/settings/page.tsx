@@ -5,7 +5,9 @@ export default function SettingsPage() {
     <>
       <div className="page-head">
         <h1>Settings</h1>
-        <span className="sub">Connect agents and services to this Albert with the least access they need.</span>
+        <span className="sub">
+          Keys and connection links for services and custom clients, with the least access they need.
+        </span>
       </div>
       <SettingsPanel />
     </>

@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { ConnectAgent } from "@/components/ConnectAgent";
 import { OpsPanel } from "@/components/OpsPanel";
 import { VIEWS } from "@/lib/ops-views";
 
@@ -14,6 +15,7 @@ export default function AgentsPage() {
       <Suspense fallback={<p className="muted">Loading…</p>}>
         <OpsPanel view="agents" />
       </Suspense>
+      <ConnectAgent />
     </>
   );
 }

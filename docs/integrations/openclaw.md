@@ -60,7 +60,7 @@ Albert-owned files and complete OpenClaw configuration.
 ## Connect to a self-hosted Albert with a setup link
 
 A self-hosted Albert issues the same signed setup links: in its console open
-**Settings → Connect an agent**, choose OpenClaw, and run `albert-capture
+**Agents → Connect an agent**, choose OpenClaw, and run `albert-capture
 connect` with the link. See [Native agent setup links](self-hosted-setup-links.md).
 
 ## Direct self-hosted installation

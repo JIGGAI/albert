@@ -466,6 +466,7 @@ table.data td.graph { color: var(--graph); }
 
 /* Settings */
 .settings-card { display: flex; flex-direction: column; gap: 10px; }
+.connect-agent { margin-top: 12px; }
 .settings-card p b { color: var(--fg); font-weight: 500; }
 .settings-card form { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
 .settings .field { display: grid; gap: 4px; width: 100%; max-width: 360px; }
