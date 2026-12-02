@@ -452,10 +452,11 @@ def test_signed_cloud_connect_redeems_in_memory_and_persists_only_safe_metadata(
     marker = json.loads(paths.marker.read_text())
     assert values["ALBERT_CAPTURE_TOKEN"] == credential
     assert marker["package_version"] == "0.4.6"
-    assert marker["cloud"] == {
+    assert marker["connection"] == {
         "brain_id": "brain-1",
         "connection_id": "connection-1",
         "credential_id": "credential-1",
+        "issuer": "albert-cloud",
         "manifest_id": "request-1",
         "manifest_version": "2.0",
         "request_id": "request-1",

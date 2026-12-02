@@ -275,7 +275,7 @@ def test_connect_redeems_a_codex_link_and_merges_hooks(tmp_path: Path) -> None:
     values = json.loads(paths.credentials.read_text())
     assert values["ALBERT_CAPTURE_TOKEN"] == "codex-credential"
     assert values["ALBERT_API_URL"] == REST
-    assert json.loads(paths.marker.read_text())["cloud"]["connection_id"] == "connection-1"
+    assert json.loads(paths.marker.read_text())["connection"]["connection_id"] == "connection-1"
     assert str(paths.adapter) in paths.hooks_config.read_text()
 
 

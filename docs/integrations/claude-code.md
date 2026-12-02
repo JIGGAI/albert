@@ -56,6 +56,14 @@ fails, the previous installation is restored and the new credential is revoked
 through Cloud. Automation may pass the link with `--link-stdin` or `--link-fd`.
 Start a new Claude Code session afterwards.
 
+## Connect to a self-hosted Albert
+
+A self-hosted Albert issues the same signed setup links. In its console open
+**Settings → Connect an agent**, create one link per computer, and run the
+commands it shows (`albert-claude-lifecycle connect`, then `doctor --smoke`). Each computer gets
+its own revocable credential. See
+[Native agent setup links](self-hosted-setup-links.md).
+
 ## Development
 
 For source-tree development, validate and load the fixture directly:

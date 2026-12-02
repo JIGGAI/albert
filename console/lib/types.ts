@@ -387,6 +387,17 @@ export interface ConnectionLinkRow extends ScopeFields {
   expires_at: string | null;
   used_at: string | null;
   api_key_id: string | null;
+  kind: "native" | "connection";
+  adapter_family: string | null;
+}
+
+export interface NativeLinkCreated extends ConnectionLinkRow {
+  url: string;
+  adapter_family: string;
+  package_version: string;
+  install_command: string;
+  connect_command: string;
+  doctor_command: string;
 }
 
 export interface Credentials extends ScopeFields {

@@ -26,7 +26,7 @@ def _alembic(project_root: Path, database: Path, *arguments: str) -> None:
 def test_oauth_migration_round_trip(tmp_path: Path) -> None:
     project_root = Path(__file__).resolve().parents[1]
     database = tmp_path / "oauth-migration.sqlite3"
-    _alembic(project_root, database, "upgrade", "0020")
+    _alembic(project_root, database, "upgrade", "head")
     _alembic(project_root, database, "check")
     with sqlite3.connect(database) as connection:
         tables = {

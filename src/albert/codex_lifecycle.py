@@ -23,8 +23,9 @@ from albert.capture_installer import (
     _brain_check,
     _package_version,
     _validate_secret,
+    pending_connect_path,
     read_private_link,
-    redeem_cloud_link,
+    redeem_setup_link,
 )
 from albert.capture_sdk import generate_queue_key
 from albert.codex_adapter import CODEX_EVENTS, SUPPORTED_HOOKS
@@ -271,7 +272,7 @@ def install_codex(
     paths: CodexInstallPaths,
     runner: Runner = _run,
     brain_check: Callable[[str, str, str, str | None], None] | None = None,
-    cloud_metadata: dict[str, object] | None = None,
+    connection_metadata: dict[str, object] | None = None,
     hook_source: Path | None = None,
 ) -> tuple[int, int, int]:
     """Validate, stage, atomically replace, and prove a Codex installation.
@@ -326,8 +327,8 @@ def install_codex(
             "host_target_version": target.descriptor_version,
             "owner": PLUGIN_ID,
         }
-        if cloud_metadata is not None:
-            marker["cloud"] = cloud_metadata
+        if connection_metadata is not None:
+            marker["connection"] = connection_metadata
         _write_private(staged.marker, json.dumps(marker, sort_keys=True) + "\n", 0o600)
         for filename in ("capture.db", "capture.codex-state.db"):
             existing = paths.root / filename
@@ -376,15 +377,15 @@ def connect_codex(
     brain_check: Callable[[str, str, str, str | None], None] | None = None,
     hook_source: Path | None = None,
 ) -> tuple[int, int, int]:
-    """Redeem a Cloud one-time link made for Codex and install with it."""
+    """Redeem a Cloud or self-hosted one-time setup link made for Codex and install."""
     # Detect before redeeming so an unsupported host never consumes the link.
     _detect_codex(runner)
     detected: list[tuple[int, int, int]] = []
-    redeem_cloud_link(
+    redeem_setup_link(
         link_url=link_url,
         family="codex",
         agent_name="Codex",
-        install=lambda rest_url, credential, workspace_id, cloud: detected.append(
+        install=lambda rest_url, credential, workspace_id, connection: detected.append(
             install_codex(
                 api_url=rest_url,
                 token=credential,
@@ -393,12 +394,16 @@ def connect_codex(
                 runner=runner,
                 brain_check=brain_check,
                 hook_source=hook_source,
-                cloud_metadata={**cloud, "package_version": package_version or _package_version()},
+                connection_metadata={
+                    **connection,
+                    "package_version": package_version or _package_version(),
+                },
             )
         ),
         trust=trust,
         package_version=package_version,
         http=http,
+        pending_path=pending_connect_path(paths.root),
     )
     return detected[0]
 

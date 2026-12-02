@@ -9,7 +9,7 @@ import {
   revokeApiKey,
   revokeConnectionLink,
 } from "@/lib/api";
-import type { Credentials, ScopeFields, SettingsWorkspaces } from "@/lib/types";
+import type { Credentials, NativeLinkCreated, ScopeFields, SettingsWorkspaces } from "@/lib/types";
 
 const CAPABILITY_HELP: Record<string, string> = {
   "console.read": "Read-only console view. All Albert Cloud needs.",
@@ -37,6 +37,16 @@ const EXPIRY_OPTIONS = [
   { label: "24 hours", seconds: 24 * 3600 },
   { label: "7 days", seconds: 7 * 24 * 3600 },
 ];
+
+const AGENTS = [
+  { family: "codex", label: "Codex" },
+  { family: "claude-code", label: "Claude Code" },
+  { family: "openclaw", label: "OpenClaw" },
+] as const;
+type AgentFamily = (typeof AGENTS)[number]["family"];
+const AGENT_LABEL: Record<string, string> = Object.fromEntries(AGENTS.map((a) => [a.family, a.label]));
+
+const NATIVE_EXPIRY_OPTIONS = EXPIRY_OPTIONS.filter((option) => option.seconds <= 3600);
 
 const when = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" });
 
@@ -148,6 +158,145 @@ function Secret({ label, value, note }: { label: string; value: string; note: st
   );
 }
 
+/**
+ * A native agent setup link: the same `albert-*-lifecycle connect` command that
+ * connects an agent to Albert Cloud redeems it here. One link per computer, so
+ * each computer gets its own credential and is revoked on its own.
+ */
+function NativeLinkForm({
+  options,
+  issuer,
+  workspaces,
+  onCreated,
+}: {
+  options: string[];
+  issuer: ScopeFields;
+  workspaces: SettingsWorkspaces | null;
+  onCreated: () => void;
+}) {
+  const [family, setFamily] = useState<AgentFamily>("codex");
+  const [name, setName] = useState("");
+  const [workspace, setWorkspace] = useState("");
+  const [capabilities, setCapabilities] = useState<string[]>(["capture.write", "memory.read"]);
+  const [expires, setExpires] = useState(15 * 60);
+  const [created, setCreated] = useState<NativeLinkCreated | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const needsWorkspace = !issuer.workspace_id && !workspace;
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await createConnectionLink({
+        name: name.trim(),
+        capabilities,
+        expires_in_seconds: expires,
+        workspace_id: workspace || undefined,
+        adapter_family: family,
+      });
+      setCreated(result as NativeLinkCreated);
+      onCreated();
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card settings-card" aria-labelledby="native-title">
+      <h2 id="native-title">Connect an agent</h2>
+      <p className="muted">
+        Automatic memory capture and recall for Codex, Claude Code or OpenClaw on another computer.
+        Create one link per computer: each one works once, expires within an hour, and gives that
+        computer its own credential, held to one workspace.
+      </p>
+      <form onSubmit={submit}>
+        <label className="field">
+          <span>Agent</span>
+          <select
+            value={family}
+            aria-label="Agent"
+            onChange={(e) => setFamily(e.target.value as AgentFamily)}
+          >
+            {AGENTS.map((agent) => (
+              <option key={agent.family} value={agent.family}>
+                {agent.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>Computer</span>
+          <input
+            value={name}
+            maxLength={150}
+            required
+            placeholder="for example: arthur laptop"
+            aria-label="Computer"
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        {issuer.workspace_id ? (
+          <ScopePicker issuer={issuer} workspaces={workspaces} value={workspace} onChange={setWorkspace} />
+        ) : (
+          <label className="field">
+            <span>Workspace</span>
+            <select value={workspace} onChange={(e) => setWorkspace(e.target.value)} aria-label="Workspace">
+              <option value="">Choose a workspace</option>
+              {(workspaces?.items ?? []).map((w) => (
+                <option key={w.id} value={w.id}>
+                  {`${w.name} + shared`}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <CapabilityPicker options={options} value={capabilities} onChange={setCapabilities} />
+        <label className="field">
+          <span>Expires after</span>
+          <select value={expires} onChange={(e) => setExpires(Number(e.target.value))}>
+            {NATIVE_EXPIRY_OPTIONS.map((option) => (
+              <option key={option.seconds} value={option.seconds}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="submit" disabled={busy || !capabilities.length || !name.trim() || needsWorkspace}>
+          Create setup link
+        </button>
+      </form>
+      {error ? <p className="search-error" role="alert">{error}</p> : null}
+      {created ? (
+        <>
+          <Secret
+            label={`${AGENT_LABEL[created.adapter_family] ?? "Agent"} setup link`}
+            value={created.url}
+            note="Shown once. Paste it only into the connect command's prompt on that computer."
+          />
+          <div className="setup-steps" data-testid="setup-steps">
+            <p className="muted">
+              On that computer, install the release this Albert runs (albert-memory{" "}
+              {created.package_version}), connect, and check:
+            </p>
+            <pre className="mono">
+              {[created.install_command, created.connect_command, created.doctor_command].join("\n")}
+            </pre>
+            <p className="muted">
+              <code>connect</code> asks for the link without echoing it, verifies that this Albert
+              signed it, and restores the previous setup and revokes the new credential if anything
+              fails.
+            </p>
+          </div>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
 function LinkForm({
   options,
   issuer,
@@ -191,8 +340,9 @@ function LinkForm({
     <section className="card settings-card" aria-labelledby="link-title">
       <h2 id="link-title">One-time connection link</h2>
       <p className="muted">
-        Recommended. Paste it into Albert Cloud&apos;s <b>Connect external Albert</b>, or give it to
-        an agent. It works once, then mints a key with only the capabilities you choose here.
+        Paste it into Albert Cloud&apos;s <b>Connect external Albert</b>, or give it to an MCP or REST
+        client. It works once, then mints a key with only the capabilities you choose here. To set up
+        automatic memory for Codex, Claude Code or OpenClaw, use <b>Connect an agent</b> instead.
       </p>
       <form onSubmit={submit}>
         <label className="field">
@@ -368,6 +518,7 @@ export function SettingsPanel() {
   const options = data.grantable_capabilities;
   return (
     <div className="ops settings">
+      <NativeLinkForm options={options} issuer={data} workspaces={workspaces} onCreated={load} />
       <div className="grid-2">
         <LinkForm options={options} issuer={data} workspaces={workspaces} onCreated={load} />
         <KeyForm
@@ -387,6 +538,7 @@ export function SettingsPanel() {
             <thead>
               <tr>
                 <th>Name</th>
+                <th>Type</th>
                 <th>Scope</th>
                 <th>Capabilities</th>
                 <th>State</th>
@@ -399,6 +551,11 @@ export function SettingsPanel() {
               {data.connection_links.map((link) => (
                 <tr key={link.id}>
                   <td data-label="Name">{link.name}</td>
+                  <td data-label="Type">
+                    {link.adapter_family
+                      ? `${AGENT_LABEL[link.adapter_family] ?? link.adapter_family} setup`
+                      : "Connection link"}
+                  </td>
                   <td data-label="Scope">{scopeName(link)}</td>
                   <td data-label="Capabilities" className="mono">
                     {link.capabilities.join(", ")}

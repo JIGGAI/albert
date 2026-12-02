@@ -23,6 +23,17 @@ import typer
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from albert.adapter_contract import (
+    CREDENTIAL_NOTICE,
+    ISSUER_KEY_PARAMETER,
+    MANIFEST_SCHEMA,
+    SELF_HOSTED_ISSUER,
+    b64url_decode,
+    canonical_json,
+    issuer_key_id,
+    self_hosted_url,
+    valid_issuer_key,
+)
 from albert.capture_sdk import CaptureClient, EncryptedQueue, generate_queue_key
 from albert.host_targets import (
     HostTargetError,
@@ -83,18 +94,13 @@ class CloudManifest:
 
 
 def _canonical_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return canonical_json(value)
 
 
 def _urlsafe_decode(value: str) -> bytes:
-    import base64
-    import binascii
-
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", value) or len(value) > 8192:
-        raise InstallError("signed adapter metadata is malformed")
     try:
-        return base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
-    except (binascii.Error, ValueError):
+        return b64url_decode(value)
+    except ValueError:
         raise InstallError("signed adapter metadata is malformed") from None
 
 
@@ -154,6 +160,64 @@ def _package_version() -> str:
         return "0.4.6"
 
 
+@dataclass(frozen=True)
+class SetupLink:
+    """A parsed one-time setup link and the issuer it names.
+
+    ``issuer_key`` is set for a self-hosted Albert: its manifest must be signed
+    by exactly that key (see ``albert.adapter_contract``). Otherwise the link is
+    Albert Cloud's and its manifest must be signed by a key shipped in the wheel.
+    """
+
+    url: str
+    base_path: str
+    issuer_key: str | None
+
+    @property
+    def label(self) -> str:
+        return "Self-hosted Albert" if self.issuer_key else "Cloud"
+
+    @property
+    def issuer(self) -> str:
+        return SELF_HOSTED_ISSUER if self.issuer_key else "albert-cloud"
+
+    def endpoint(self, value: object, label: str) -> str:
+        if self.issuer_key is None:
+            return _https_url(value, label)
+        try:
+            return self_hosted_url(value)
+        except ValueError:
+            raise InstallError(
+                f"{label} must be HTTPS, or plain HTTP to a private-network host"
+            ) from None
+
+
+def parse_setup_link(link_url: str) -> SetupLink:
+    """Parse and validate a Cloud or self-hosted one-time setup link."""
+    from urllib.parse import parse_qs, urlsplit
+
+    link_url = _validate_secret(link_url.strip())
+    try:
+        query = parse_qs(urlsplit(link_url).query, strict_parsing=True)
+    except ValueError:
+        raise InstallError("one-time link context is invalid") from None
+    if set(query) == {ISSUER_KEY_PARAMETER}:
+        values = query[ISSUER_KEY_PARAMETER]
+        if len(values) != 1 or not valid_issuer_key(values[0]):
+            raise InstallError("self-hosted setup link issuer key is invalid")
+        link = SetupLink(url=link_url, base_path="", issuer_key=values[0])
+        url = link.endpoint(link_url, "Self-hosted setup link")
+    elif set(query) == {"adapter_context"} and len(query["adapter_context"]) == 1:
+        link = SetupLink(url=link_url, base_path="", issuer_key=None)
+        url = _https_url(link_url, "Cloud one-time link")
+    else:
+        raise InstallError("one-time link context is invalid")
+    base_path = urlsplit(url).path.rstrip("/")
+    if not re.fullmatch(r".*/onboard/[A-Za-z0-9_-]{20,128}", base_path):
+        raise InstallError(f"{link.label} one-time link path is invalid")
+    return SetupLink(url=url, base_path=base_path, issuer_key=link.issuer_key)
+
+
 def _verify_manifest(
     payload: object,
     *,
@@ -162,25 +226,33 @@ def _verify_manifest(
     trust: dict[str, object] | None = None,
     package_version: str | None = None,
 ) -> CloudManifest:
-    """Verify a signed Cloud adapter manifest issued for one host family.
+    """Verify a signed adapter manifest issued for one host family.
 
     The family is signed into the manifest, so a link made for OpenClaw cannot
     be redeemed by the Claude Code or Codex installer, or the other way round.
     Host-version support is not part of the manifest: each installer negotiates
     it against its own shipped host target before anything is redeemed.
+
+    A Cloud manifest must be signed by a key in the shipped trust file; a
+    self-hosted one by exactly the issuer key its link carries, and it must say
+    so in ``identity.issuer``. Neither can be accepted as the other.
     """
     from datetime import UTC, datetime, timedelta
     from urllib.parse import urlsplit, urlunsplit
 
+    link = parse_setup_link(link_url)
+    label = link.label
     if not isinstance(payload, dict):
-        raise InstallError("Cloud adapter manifest is malformed")
+        raise InstallError(f"{label} adapter manifest is malformed")
     signature = payload.get("signature")
     unsigned = {key: value for key, value in payload.items() if key != "signature"}
     if not isinstance(signature, dict) or set(signature) != {"algorithm", "key_id", "value"}:
-        raise InstallError("Cloud adapter manifest signature is malformed")
+        raise InstallError(f"{label} adapter manifest signature is malformed")
     key_id = signature.get("key_id")
-    loaded_trust = trust if trust is not None else _load_trust()
-    keys = loaded_trust.get("manifest_keys")
+    if link.issuer_key is not None:
+        keys: object = {issuer_key_id(link.issuer_key): link.issuer_key}
+    else:
+        keys = (trust if trust is not None else _load_trust()).get("manifest_keys")
     if (
         signature.get("algorithm") != "Ed25519"
         or not isinstance(key_id, str)
@@ -188,14 +260,14 @@ def _verify_manifest(
         or not isinstance(keys.get(key_id), str)
         or not isinstance(signature.get("value"), str)
     ):
-        raise InstallError("Cloud adapter manifest is not signed by a trusted key")
+        raise InstallError(f"{label} adapter manifest is not signed by a trusted key")
     try:
         public_key = Ed25519PublicKey.from_public_bytes(_urlsafe_decode(keys[key_id]))
         public_key.verify(
             _urlsafe_decode(signature["value"]), _canonical_json(unsigned).encode("utf-8")
         )
     except (ValueError, InvalidSignature):
-        raise InstallError("Cloud adapter manifest signature is invalid") from None
+        raise InstallError(f"{label} adapter manifest signature is invalid") from None
 
     if set(unsigned) != {
         "adapter",
@@ -214,21 +286,21 @@ def _verify_manifest(
         "schema",
         "verification",
     }:
-        raise InstallError("Cloud adapter manifest contains unknown or missing fields")
+        raise InstallError(f"{label} adapter manifest contains unknown or missing fields")
     version = unsigned.get("manifest_version")
     if not isinstance(version, str) or version.split(".")[0] != "2":
-        raise InstallError("unsupported Cloud adapter manifest major version")
-    if unsigned.get("schema") != "com.jiggai.albert.adapter-manifest":
-        raise InstallError("Cloud adapter manifest schema is unsupported")
+        raise InstallError(f"unsupported {label} adapter manifest major version")
+    if unsigned.get("schema") != MANIFEST_SCHEMA:
+        raise InstallError(f"{label} adapter manifest schema is unsupported")
     issued_value = unsigned.get("issued_at")
     expires_value = unsigned.get("expires_at")
     if not isinstance(issued_value, str) or not isinstance(expires_value, str):
-        raise InstallError("Cloud adapter manifest lifetime is malformed")
+        raise InstallError(f"{label} adapter manifest lifetime is malformed")
     try:
         issued = datetime.fromisoformat(issued_value.replace("Z", "+00:00"))
         expires = datetime.fromisoformat(expires_value.replace("Z", "+00:00"))
     except ValueError:
-        raise InstallError("Cloud adapter manifest lifetime is malformed") from None
+        raise InstallError(f"{label} adapter manifest lifetime is malformed") from None
     now = datetime.now(UTC)
     if (
         issued.utcoffset() != timedelta(0)
@@ -237,16 +309,17 @@ def _verify_manifest(
         or expires <= now
         or expires - issued > timedelta(hours=1)
     ):
-        raise InstallError("Cloud adapter manifest is expired or not yet valid")
+        raise InstallError(f"{label} adapter manifest is expired or not yet valid")
 
     identity = unsigned.get("identity")
     capabilities = unsigned.get("capabilities")
     manifest_id = unsigned.get("manifest_id")
     identity_keys = ("brain_id", "request_id", "workspace_id")
+    issuer_field = "cloud" if link.issuer_key is None else "issuer"
     if (
         not isinstance(identity, dict)
-        or set(identity) != {"brain_id", "cloud", "request_id", "workspace_id"}
-        or identity.get("cloud") != "albert-cloud"
+        or set(identity) != {*identity_keys, issuer_field}
+        or identity.get(issuer_field) != link.issuer
         or not all(
             isinstance(identity.get(key), str) and ID_PATTERN.fullmatch(identity[key])
             for key in identity_keys
@@ -259,35 +332,53 @@ def _verify_manifest(
             isinstance(item, str) and CAPABILITY_PATTERN.fullmatch(item) for item in capabilities
         )
     ):
-        raise InstallError("Cloud adapter manifest identity or capabilities are invalid")
+        raise InstallError(f"{label} adapter manifest identity or capabilities are invalid")
 
     adapter = unsigned.get("adapter")
-    if not isinstance(adapter, dict) or set(adapter) != {
-        "artifact_sha256",
-        "artifact_signature",
-        "artifact_url",
-        "family",
-        "package",
-        "package_version",
-    }:
-        raise InstallError("Cloud adapter package provenance is malformed")
     local_version = package_version or _package_version()
-    artifact_sha256 = adapter.get("artifact_sha256")
-    if (
-        adapter.get("family") != family
-        or adapter.get("package") != "albert-memory"
-        or adapter.get("package_version") != local_version
-        or not isinstance(artifact_sha256, str)
-        or not SHA256_PATTERN.fullmatch(artifact_sha256)
-        or adapter.get("artifact_signature") != f"github-oidc-dsse:sha256:{artifact_sha256}"
-    ):
-        raise InstallError("Cloud adapter package provenance or host compatibility is untrusted")
-    _https_url(adapter.get("artifact_url"), "Adapter artifact")
+    if link.issuer_key is not None:
+        # A self-hosted Albert distributes no wheel: the client is whatever
+        # albert-memory release the operator installed from PyPI, and the
+        # manifest binds it to the server's exact release and the host family.
+        if (
+            not isinstance(adapter, dict)
+            or set(adapter) != {"family", "package", "package_version"}
+            or adapter.get("family") != family
+            or adapter.get("package") != "albert-memory"
+            or adapter.get("package_version") != local_version
+        ):
+            server_version = adapter.get("package_version") if isinstance(adapter, dict) else None
+            raise InstallError(
+                "Self-hosted Albert adapter package provenance or host compatibility is "
+                f"untrusted (server runs albert-memory {server_version!s:.40}, "
+                f"this computer runs {local_version}; install the matching release)"
+            )
+    else:
+        if not isinstance(adapter, dict) or set(adapter) != {
+            "artifact_sha256",
+            "artifact_signature",
+            "artifact_url",
+            "family",
+            "package",
+            "package_version",
+        }:
+            raise InstallError("Cloud adapter package provenance is malformed")
+        artifact_sha256 = adapter.get("artifact_sha256")
+        if (
+            adapter.get("family") != family
+            or adapter.get("package") != "albert-memory"
+            or adapter.get("package_version") != local_version
+            or not isinstance(artifact_sha256, str)
+            or not SHA256_PATTERN.fullmatch(artifact_sha256)
+            or adapter.get("artifact_signature") != f"github-oidc-dsse:sha256:{artifact_sha256}"
+        ):
+            raise InstallError(
+                "Cloud adapter package provenance or host compatibility is untrusted"
+            )
+        _https_url(adapter.get("artifact_url"), "Adapter artifact")
 
-    parsed_link = urlsplit(link_url)
-    base_path = parsed_link.path.rstrip("/")
-    if not re.fullmatch(r".*/onboard/[A-Za-z0-9_-]{20,128}", base_path):
-        raise InstallError("Cloud one-time link path is invalid")
+    parsed_link = urlsplit(link.url)
+    base_path = link.base_path
     rest_path = base_path.rsplit("/onboard/", 1)[0]
     expected_rest = urlunsplit((parsed_link.scheme, parsed_link.netloc, rest_path, "", "")).rstrip(
         "/"
@@ -305,14 +396,14 @@ def _verify_manifest(
         or set(redemption) != {"identity_bound", "method", "single_use", "url"}
         or set(compensation) != {"credential_specific", "method", "receipt_ttl_seconds", "url"}
     ):
-        raise InstallError("Cloud adapter endpoints are malformed")
+        raise InstallError(f"{label} adapter endpoints are malformed")
     try:
         expected_reload = {"command": list(load_host_target(family).install["reload"])}
     except (HostTargetError, KeyError, TypeError):
-        raise InstallError("Cloud adapter host family is unsupported") from None
-    rest_url = _https_url(connection.get("rest_url"), "Brain endpoint")
-    redemption_url = _https_url(redemption.get("url"), "Redemption endpoint")
-    compensation_url = _https_url(compensation.get("url"), "Compensation endpoint")
+        raise InstallError(f"{label} adapter host family is unsupported") from None
+    rest_url = link.endpoint(connection.get("rest_url"), "Brain endpoint")
+    redemption_url = link.endpoint(redemption.get("url"), "Redemption endpoint")
+    compensation_url = link.endpoint(compensation.get("url"), "Compensation endpoint")
     expected_redeem = urlunsplit(
         (parsed_link.scheme, parsed_link.netloc, base_path + "/redeem/v2", parsed_link.query, "")
     )
@@ -347,7 +438,7 @@ def _verify_manifest(
             "runtime_inspection": True,
         }
     ):
-        raise InstallError("Cloud adapter endpoint binding is invalid")
+        raise InstallError(f"{label} adapter endpoint binding is invalid")
     return CloudManifest(
         capabilities=capabilities,
         compensation_url=compensation_url,
@@ -522,7 +613,7 @@ def install_openclaw(
     paths: InstallPaths,
     runner: Runner = _run,
     brain_check: Callable[[str, str, str, str | None], None] | None = None,
-    cloud_metadata: dict[str, object] | None = None,
+    connection_metadata: dict[str, object] | None = None,
     package_version: str | None = None,
     profile: str = "safe-default",
 ) -> None:
@@ -585,8 +676,8 @@ def install_openclaw(
             "api_url": api_url,
             "openclaw_version": ".".join(str(value) for value in version),
         }
-        if cloud_metadata is not None:
-            marker["cloud"] = cloud_metadata
+        if connection_metadata is not None:
+            marker["connection"] = connection_metadata
         _write_private(staged.marker, json.dumps(marker, sort_keys=True) + "\n", 0o600)
 
         if paths.root.exists():
@@ -735,6 +826,11 @@ def uninstall_openclaw(paths: InstallPaths, *, runner: Runner = _run) -> None:
 CloudInstall = Callable[[str, str, str, dict[str, object]], None]
 
 
+def pending_connect_path(root: Path) -> Path:
+    """Where a connect keeps its compensation receipt until the install commits."""
+    return root.parent / f".{root.name}-connect-pending.json"
+
+
 def read_private_link(link_stdin: bool, link_fd: int | None) -> str:
     """Read a one-time link from a hidden prompt, private stdin, or an open descriptor."""
     if link_stdin and link_fd is not None:
@@ -745,13 +841,84 @@ def read_private_link(link_stdin: bool, link_fd: int | None) -> str:
     elif link_stdin:
         link = sys.stdin.read(8193)
     else:
-        link = getpass.getpass("Albert Cloud one-time link: ")
+        link = getpass.getpass("Albert one-time setup link: ")
     if len(link) > 8192:
-        raise InstallError("Cloud one-time link is too long")
+        raise InstallError("one-time setup link is too long")
     return link.strip()
 
 
-def redeem_cloud_link(
+def _compensate(
+    client: httpx.Client,
+    *,
+    url: str,
+    receipt: str,
+    connection_id: object,
+    credential_id: object,
+) -> None:
+    """Revoke exactly the credential a compensation receipt names."""
+    compensated = client.post(
+        url,
+        headers={"Accept": "application/json", "Content-Type": "application/json"},
+        json={"receipt": receipt},
+    )
+    if compensated.status_code != 200:
+        raise InstallError(f"credential compensation was rejected ({compensated.status_code})")
+    try:
+        compensation_result = compensated.json()
+    except ValueError:
+        raise InstallError("credential compensation response is malformed") from None
+    expected = {"connection_id": connection_id, "credential_id": credential_id, "revoked": True}
+    if compensation_result != expected:
+        raise InstallError("credential compensation response did not match")
+
+
+def _write_pending(path: Path, record: dict[str, object]) -> None:
+    """Persist a compensation receipt privately until the install commits."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        json.dump(record, stream, sort_keys=True)
+    os.replace(temporary, path)
+
+
+def _recover_pending(path: Path | None, client: httpx.Client) -> None:
+    """Revoke the credential an interrupted earlier connect left behind.
+
+    A connect killed between redemption and commit leaves its receipt in
+    ``path``. It is compensated before anything new is redeemed; if that is no
+    longer possible, the credential is named so the operator can revoke it.
+    """
+    if path is None or not (path.exists() or path.is_symlink()):
+        return
+    if path.is_symlink() or not path.is_file():
+        raise InstallError(f"pending connect record {path} is not a regular file")
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        record = None
+    credential_id = record.get("credential_id") if isinstance(record, dict) else None
+    try:
+        if not isinstance(record, dict):
+            raise InstallError("pending connect record is malformed")
+        _compensate(
+            client,
+            url=str(record["compensation_url"]),
+            receipt=str(record["receipt"]),
+            connection_id=record["connection_id"],
+            credential_id=credential_id,
+        )
+    except (KeyError, InstallError, httpx.HTTPError):
+        path.unlink(missing_ok=True)
+        raise InstallError(
+            "an interrupted earlier connect left credential "
+            f"{credential_id if isinstance(credential_id, str) else 'unknown'!s:.80} active; "
+            "revoke it in the Albert console, then run connect again"
+        ) from None
+    path.unlink(missing_ok=True)
+
+
+def redeem_setup_link(
     *,
     link_url: str,
     family: str,
@@ -760,49 +927,48 @@ def redeem_cloud_link(
     trust: dict[str, object] | None = None,
     package_version: str | None = None,
     http: httpx.Client | None = None,
+    pending_path: Path | None = None,
 ) -> None:
-    """Redeem a signed Cloud one-time link and hand the credential to ``install``.
+    """Redeem a signed one-time setup link and hand the credential to ``install``.
 
-    ``install(rest_url, credential, workspace_id, cloud_metadata)`` must commit
-    transactionally and prove the connection. If it raises, the freshly issued
-    credential is revoked through Cloud's compensation receipt, so a failed
-    connect never leaves a live credential behind. The caller detects and
-    negotiates the host before calling, so an unsupported host never consumes
-    the link.
+    The link comes from Albert Cloud or from a self-hosted Albert (see
+    ``parse_setup_link``); the protocol is the same. ``install(rest_url,
+    credential, workspace_id, metadata)`` must commit transactionally and prove
+    the connection. If it raises, the freshly issued credential is revoked
+    through the issuer's compensation receipt, so a failed connect never leaves a
+    live credential behind. With ``pending_path``, the receipt is kept there
+    until commit, so a connect that is killed outright is compensated by the next
+    run. The caller detects and negotiates the host before calling, so an
+    unsupported host never consumes the link.
     """
     from datetime import UTC, datetime, timedelta
-    from urllib.parse import parse_qs, urlsplit, urlunsplit
+    from urllib.parse import urlsplit, urlunsplit
 
-    link_url = _https_url(_validate_secret(link_url.strip()), "Cloud one-time link")
+    link = parse_setup_link(link_url)
+    label = link.label
+    link_url = link.url
     installed_package_version = package_version or _package_version()
     parsed = urlsplit(link_url)
-    try:
-        query = parse_qs(parsed.query, strict_parsing=True)
-    except ValueError:
-        raise InstallError("Cloud one-time link context is invalid") from None
-    if set(query) != {"adapter_context"} or len(query["adapter_context"]) != 1:
-        raise InstallError("Cloud one-time link context is invalid")
-    base_path = parsed.path.rstrip("/")
-    if not re.fullmatch(r".*/onboard/[A-Za-z0-9_-]{20,128}", base_path):
-        raise InstallError("Cloud one-time link path is invalid")
     manifest_url = urlunsplit(
-        (parsed.scheme, parsed.netloc, base_path + "/manifest/v2", parsed.query, "")
+        (parsed.scheme, parsed.netloc, link.base_path + "/manifest/v2", parsed.query, "")
     )
     client = http or httpx.Client(timeout=15, follow_redirects=False)
     owns_client = http is None
     receipt: str | None = None
     compensation_url: str | None = None
+    identity: object = None
     try:
+        _recover_pending(pending_path, client)
         try:
             response = client.get(manifest_url, headers={"Accept": "application/json"})
         except httpx.HTTPError as exc:
-            raise InstallError(f"Cloud manifest request failed ({type(exc).__name__})") from None
+            raise InstallError(f"{label} manifest request failed ({type(exc).__name__})") from None
         if response.status_code != 200:
-            raise InstallError(f"Cloud manifest request was rejected ({response.status_code})")
+            raise InstallError(f"{label} manifest request was rejected ({response.status_code})")
         try:
             manifest_payload = response.json()
         except ValueError:
-            raise InstallError("Cloud adapter manifest is malformed") from None
+            raise InstallError(f"{label} adapter manifest is malformed") from None
         manifest = _verify_manifest(
             manifest_payload,
             link_url=link_url,
@@ -827,21 +993,31 @@ def redeem_cloud_link(
                 json=redemption,
             )
         except httpx.HTTPError as exc:
-            raise InstallError(f"Cloud redemption failed ({type(exc).__name__})") from None
+            raise InstallError(f"{label} redemption failed ({type(exc).__name__})") from None
         if response.status_code != 201:
-            raise InstallError(f"Cloud redemption was rejected ({response.status_code})")
+            raise InstallError(f"{label} redemption was rejected ({response.status_code})")
         try:
             redeemed = response.json()
         except ValueError:
-            raise InstallError("Cloud redemption response is malformed") from None
+            raise InstallError(f"{label} redemption response is malformed") from None
         if not isinstance(redeemed, dict):
-            raise InstallError("Cloud redemption response is malformed")
+            raise InstallError(f"{label} redemption response is malformed")
         identity = redeemed.get("identity")
         compensation = redeemed.get("compensation")
         if isinstance(compensation, dict) and isinstance(compensation.get("receipt"), str):
             candidate_receipt = compensation["receipt"]
             if candidate_receipt and not any(char in candidate_receipt for char in "\r\n\0"):
                 receipt = candidate_receipt
+        if pending_path is not None and receipt is not None and isinstance(identity, dict):
+            _write_pending(
+                pending_path,
+                {
+                    "compensation_url": compensation_url,
+                    "connection_id": identity.get("connection_id"),
+                    "credential_id": identity.get("credential_id"),
+                    "receipt": receipt,
+                },
+            )
         credential = redeemed.get("credential")
         expected_identity = {
             "brain_id": manifest.identity["brain_id"],
@@ -876,8 +1052,7 @@ def redeem_cloud_link(
             or redeemed.get("manifest_version") != manifest.manifest_version
             or redeemed.get("rest_url") != manifest.rest_url
             or redeemed.get("capabilities") != manifest.capabilities
-            or redeemed.get("credential_notice")
-            != "Shown once; store only in the Albert-owned credential file."
+            or redeemed.get("credential_notice") != CREDENTIAL_NOTICE
             or not isinstance(credential, str)
             or not credential
             or any(character in credential for character in "\r\n\0")
@@ -886,63 +1061,58 @@ def redeem_cloud_link(
             or receipt is None
             or not isinstance(compensation.get("expires_at"), str)
         ):
-            raise InstallError("Cloud redemption response identity does not match")
+            raise InstallError(f"{label} redemption response identity does not match")
         try:
             compensation_expires = datetime.fromisoformat(
                 compensation["expires_at"].replace("Z", "+00:00")
             )
         except ValueError:
-            raise InstallError("Cloud compensation receipt lifetime is malformed") from None
+            raise InstallError(f"{label} compensation receipt lifetime is malformed") from None
         now = datetime.now(UTC)
         if (
             compensation_expires.utcoffset() != timedelta(0)
             or compensation_expires <= now
             or compensation_expires - now > timedelta(minutes=11)
         ):
-            raise InstallError("Cloud compensation receipt lifetime is invalid")
-        cloud_metadata = {
+            raise InstallError(f"{label} compensation receipt lifetime is invalid")
+        connection_metadata = {
             "brain_id": identity["brain_id"],
             "connection_id": identity["connection_id"],
             "credential_id": identity["credential_id"],
+            "issuer": link.issuer,
             "manifest_id": manifest.manifest_id,
             "manifest_version": manifest.manifest_version,
             "request_id": identity["request_id"],
             "rest_url": manifest.rest_url,
             "workspace_id": identity["workspace_id"],
         }
-        install(manifest.rest_url, credential, manifest.identity["workspace_id"], cloud_metadata)
+        install(
+            manifest.rest_url, credential, manifest.identity["workspace_id"], connection_metadata
+        )
+        if pending_path is not None:
+            pending_path.unlink(missing_ok=True)
     except Exception as connect_exc:
         if receipt is not None and compensation_url is not None:
             try:
-                compensated = client.post(
-                    compensation_url,
-                    headers={"Accept": "application/json", "Content-Type": "application/json"},
-                    json={"receipt": receipt},
+                _compensate(
+                    client,
+                    url=compensation_url,
+                    receipt=receipt,
+                    connection_id=identity.get("connection_id")
+                    if isinstance(identity, dict)
+                    else None,
+                    credential_id=identity.get("credential_id")
+                    if isinstance(identity, dict)
+                    else None,
                 )
-                if compensated.status_code != 200:
-                    raise InstallError(
-                        f"credential compensation was rejected ({compensated.status_code})"
-                    )
-                try:
-                    compensation_result = compensated.json()
-                except ValueError:
-                    raise InstallError("credential compensation response is malformed") from None
-                expected_compensation = {
-                    "connection_id": identity.get("connection_id")
-                    if isinstance(identity, dict)
-                    else None,
-                    "credential_id": identity.get("credential_id")
-                    if isinstance(identity, dict)
-                    else None,
-                    "revoked": True,
-                }
-                if compensation_result != expected_compensation:
-                    raise InstallError("credential compensation response did not match")
             except (httpx.HTTPError, InstallError) as compensation_exc:
+                where = "the Albert console" if link.issuer_key else "Cloud"
                 raise InstallError(
                     f"{connect_exc}; replacement credential compensation failed "
-                    f"({type(compensation_exc).__name__}); revoke the failed connection in Cloud"
+                    f"({type(compensation_exc).__name__}); revoke the failed connection in {where}"
                 ) from connect_exc
+            if pending_path is not None:
+                pending_path.unlink(missing_ok=True)
         if isinstance(connect_exc, InstallError):
             raise
         raise InstallError(f"connection failed safely ({type(connect_exc).__name__})") from None
@@ -970,22 +1140,23 @@ def connect_openclaw(
     except HostTargetError as exc:
         raise InstallError(str(exc)) from None
     installed_package_version = package_version or _package_version()
-    redeem_cloud_link(
+    redeem_setup_link(
         link_url=link_url,
         family="openclaw",
         agent_name="Native OpenClaw",
-        install=lambda rest_url, credential, workspace_id, cloud: install_openclaw(
+        install=lambda rest_url, credential, workspace_id, connection: install_openclaw(
             api_url=rest_url,
             token=credential,
             workspace_id=workspace_id,
             paths=paths,
             runner=runner,
-            cloud_metadata=cloud,
+            connection_metadata=connection,
             package_version=installed_package_version,
         ),
         trust=trust,
         package_version=installed_package_version,
         http=http,
+        pending_path=pending_connect_path(paths.root),
     )
 
 

@@ -23,8 +23,9 @@ from albert.capture_installer import (
     _brain_check,
     _package_version,
     _validate_secret,
+    pending_connect_path,
     read_private_link,
-    redeem_cloud_link,
+    redeem_setup_link,
 )
 from albert.capture_sdk import generate_queue_key
 from albert.claude_adapter import CLAUDE_EVENTS
@@ -289,7 +290,7 @@ def install_claude(
     paths: ClaudeInstallPaths,
     runner: Runner = _run,
     brain_check: Callable[[str, str, str, str | None], None] | None = None,
-    cloud_metadata: dict[str, object] | None = None,
+    connection_metadata: dict[str, object] | None = None,
     plugin_source: Path | None = None,
 ) -> None:
     """Validate, stage, atomically replace, and prove a Claude Code installation."""
@@ -352,8 +353,8 @@ def install_claude(
             "host_target_version": target.descriptor_version,
             "owner": PLUGIN_ID,
         }
-        if cloud_metadata is not None:
-            marker["cloud"] = cloud_metadata
+        if connection_metadata is not None:
+            marker["connection"] = connection_metadata
         _write_private(staged.marker, json.dumps(marker, sort_keys=True) + "\n", 0o600)
         for filename in ("capture.db", "capture.claude-state.db"):
             existing = paths.root / filename
@@ -406,14 +407,14 @@ def connect_claude(
     brain_check: Callable[[str, str, str, str | None], None] | None = None,
     plugin_source: Path | None = None,
 ) -> None:
-    """Redeem a Cloud one-time link made for Claude Code and install with it."""
+    """Redeem a Cloud or self-hosted one-time setup link made for Claude Code and install."""
     # Detect before redeeming so an unsupported host never consumes the link.
     _detect_claude(runner)
-    redeem_cloud_link(
+    redeem_setup_link(
         link_url=link_url,
         family="claude-code",
         agent_name="Claude Code",
-        install=lambda rest_url, credential, workspace_id, cloud: install_claude(
+        install=lambda rest_url, credential, workspace_id, connection: install_claude(
             api_url=rest_url,
             token=credential,
             workspace_id=workspace_id,
@@ -421,11 +422,15 @@ def connect_claude(
             runner=runner,
             brain_check=brain_check,
             plugin_source=plugin_source,
-            cloud_metadata={**cloud, "package_version": package_version or _package_version()},
+            connection_metadata={
+                **connection,
+                "package_version": package_version or _package_version(),
+            },
         ),
         trust=trust,
         package_version=package_version,
         http=http,
+        pending_path=pending_connect_path(paths.root),
     )
 
 
