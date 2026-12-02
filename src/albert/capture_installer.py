@@ -157,7 +157,7 @@ def _package_version() -> str:
     try:
         return importlib.metadata.version("albert-memory")
     except importlib.metadata.PackageNotFoundError:
-        return "0.4.6"
+        return "0.4.7"
 
 
 @dataclass(frozen=True)
