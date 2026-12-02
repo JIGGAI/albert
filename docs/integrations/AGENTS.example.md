@@ -41,6 +41,11 @@ lock.
   id, secret token, and fence returned at acquisition.
 - Use `memory_remember` only for durable facts, decisions, lessons, procedures,
   warnings, ownership, and non-obvious configuration.
+- When the user tells you something lasting about themselves, their team or
+  how they want to work, store it right away with `memory_remember` and the
+  matching standing-fact type (`identity`, `preference`, `goal` or
+  `constraint`, see below). These build the standing profile that future
+  sessions read before work starts, so one clear statement per memory.
 - Use `memory_ingest` for a canonical episode that should be classified and
   indexed asynchronously.
 - Prefer `memory_assemble_context` when a bounded, citation-bearing context
@@ -69,8 +74,28 @@ lock.
 - `decision`: a choice and its rationale
 - `lesson`: a surprising behavior, cause, or fix
 - `procedure`: a repeatable process that worked
-- `warning`: a dangerous behavior or constraint
+- `warning`: a dangerous behavior or pitfall of a system
 - `context`: ownership, dependency, or business context
 
-Type names are labels rather than a closed enum. Use a small, consistent
-vocabulary within each organization.
+### Standing facts about a person, agent or organization
+
+These four types feed the principal's standing profile (`memory_profile_read`),
+the "what to know before starting" view. Albert's classifier also assigns them
+to captured conversation, but an explicit `memory_remember` with the right type
+is more reliable than hoping capture notices.
+
+- `identity`: who someone or something is: name, role, team, organization,
+  location, what they own or are responsible for
+- `preference`: how they like things done: tools, style, formats, review and
+  communication habits
+- `goal`: an outcome they are working toward and have not reached yet
+- `constraint`: a standing rule or limit they operate under: budgets,
+  policies, deadlines, approvals, what must always or never happen
+
+A `constraint` is a rule a person set ("never push to main, always open a
+PR"); a `warning` is a property of a system ("this flag wipes the volume").
+Write each as one self-contained statement. When a standing fact changes,
+correct or forget the old memory instead of adding a contradictory one.
+
+Type names are labels rather than a closed enum, but keep to this vocabulary
+so profiles and search filters stay predictable across an organization.

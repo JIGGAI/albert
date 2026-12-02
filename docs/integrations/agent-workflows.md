@@ -48,6 +48,21 @@ An accepted episode can remain temporarily absent from semantic or graph
 results while the worker processes its enrichment job. Lexical and explicit
 memory workflows do not require pretending that enrichment is synchronous.
 
+## Standing facts and profiles
+
+When the user states something lasting about themselves or their team, store
+it immediately with `memory_remember` and one of the standing-fact types:
+`identity`, `preference`, `goal` or `constraint`. These are the only types the
+standing profile is built from, so a lasting fact stored as `fact` never
+reaches it. Do not wait for automatic capture to classify it: the classifier
+does assign these types, but an explicit memory with the right type is exact.
+
+A profile is materialized per principal from that principal's own active
+memories, with `memory_profile_rebuild`, and read with `memory_profile_read`
+(capabilities `profile.rebuild` and `profile.read`). At the start of a session,
+prefer reading the profile over searching for preferences and goals; use
+`memory_search` for everything task-specific.
+
 ## Corrections and deletion
 
 Use REST `PATCH /v1/memories/{id}` to correct an existing memory when identity

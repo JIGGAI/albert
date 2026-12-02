@@ -798,7 +798,7 @@ export function createAlbertTools(getRuntime, options = {}) {
     name: "albert_remember",
     label: "Albert remember",
     description:
-      "Store a durable fact, decision or preference in Albert so every connected agent can recall it later. Never store credentials; short, specific statements work best.",
+      "Store a durable fact, decision or preference in Albert so every connected agent can recall it later. Standing facts about the user (identity, preference, goal, constraint) build their profile for future sessions. Never store credentials; short, specific statements work best.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -806,7 +806,7 @@ export function createAlbertTools(getRuntime, options = {}) {
       properties: {
         content: { type: "string", minLength: 1, maxLength: 200000, description: "The memory, as a self-contained statement" },
         subject: { type: "string", maxLength: 500, description: "Optional short subject line" },
-        memory_type: { type: "string", maxLength: 64, description: "fact, decision, preference, procedure, warning, ... (default fact)" },
+        memory_type: { type: "string", maxLength: 64, description: "fact, decision, lesson, procedure, warning, project_state, or a standing fact about the user: identity, preference, goal, constraint (default fact)" },
         sensitivity: { type: "string", enum: ["public", "internal", "confidential", "restricted"] },
       },
     },

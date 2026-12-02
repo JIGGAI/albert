@@ -257,7 +257,11 @@ housekeeping pass, together with its episode and the memories derived from it.
 Standing profiles are current, rebuildable views over a principal's canonical
 memories. The versioned `ALBERT_PROFILE_BUCKETS` JSON maps bucket names to
 explicit memory types; safe defaults cover `identity`, `preference`, `goal`,
-and `constraint`. Unsupported types are not guessed into a profile. Each
+and `constraint`. Those four are part of the classifier vocabulary, so captured
+conversation that states who someone is, how they like to work, what they are
+working toward or a rule they operate under is labelled into a bucket
+automatically; an explicit `POST /v1/memories` with the same `memory_type` is
+the exact path. Unsupported types are not guessed into a profile. Each
 assertion includes its bucket and normalized value, validity interval, trust,
 confidence, sensitivity, and canonical memory UUID citations.
 

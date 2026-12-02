@@ -88,6 +88,15 @@ def _clauses(text: str) -> list[str]:
     return [clause.strip() for clause in _CLAUSE_SPLIT.split(text) if clause and clause.strip()]
 
 
+# Standing facts about a person, agent or organization. These types feed standing
+# profiles (see profiles.py), so the cues are deliberately narrow: a wrong "fact" is
+# merely unprofiled, a wrong "constraint" becomes a rule the profile asserts.
+_CONSTRAINT_CUES = ("must ", "never ", "not allowed", "constraint", "required to")
+_GOAL_CUES = ("goal", "objective", "aim to", "aims to", "we want to", "wants to", "milestone")
+_IDENTITY_CUES = ("my name is", "i am a ", "i am the ", "i'm a ", "role is", "works as", "works at")
+_PREFERENCE_CUES = ("prefers", "preference", "preferred", "likes ", "i prefer")
+
+
 def heuristic_classify(text: str) -> Classification:
     lowered = text.lower()
     if any(word in lowered for word in ("must not", "danger", "warning", "avoid ")):
@@ -96,7 +105,13 @@ def heuristic_classify(text: str) -> Classification:
         memory_type = "procedure"
     elif any(word in lowered for word in ("decided", "decision", "we chose")):
         memory_type = "decision"
-    elif any(word in lowered for word in ("prefers", "preference", "likes ")):
+    elif any(word in lowered for word in _CONSTRAINT_CUES):
+        memory_type = "constraint"
+    elif any(word in lowered for word in _GOAL_CUES):
+        memory_type = "goal"
+    elif any(word in lowered for word in _IDENTITY_CUES):
+        memory_type = "identity"
+    elif any(word in lowered for word in _PREFERENCE_CUES):
         memory_type = "preference"
     else:
         memory_type = "fact"
@@ -130,7 +145,12 @@ def heuristic_classify(text: str) -> Classification:
 
 MEMORY_TYPES = (
     "fact",
+    # Standing facts about a person, agent or organization; these four feed the
+    # default standing-profile buckets in config.py.
+    "identity",
     "preference",
+    "goal",
+    "constraint",
     "procedure",
     "lesson",
     "warning",
@@ -216,6 +236,15 @@ CLASSIFIER_INSTRUCTION = f"""You label one memory for an agent memory system and
 small knowledge graph from it. Return only a JSON object with these keys:
 
 - memory_type: exactly one of {", ".join(MEMORY_TYPES)}.
+  Standing facts about the user, an agent or the organization build its standing
+  profile, so label them precisely: "identity" is who someone or something is (name,
+  role, team, organization, location, what they own or are responsible for);
+  "preference" is how they like things done (tools, style, formats, working habits);
+  "goal" is an outcome they are working toward and have not reached; "constraint" is a
+  standing rule or limit they operate under (budgets, policies, deadlines, approvals,
+  what must always or never happen). Use "warning" for a dangerous behavior or pitfall
+  of a system rather than a rule someone set, "decision" for a choice made once with
+  its rationale, and "fact" for stable information that is none of the above.
 - sensitivity: exactly one of {", ".join(SENSITIVITIES)}. Use "internal" for ordinary
   working notes, plans, procedures and business detail. Use "confidential" only when the
   text contains personal data about named individuals, pay, health, legal or financial

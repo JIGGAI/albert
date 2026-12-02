@@ -249,7 +249,10 @@ A durable statement or procedure derived from an episode or written explicitly.
 Suggested types include:
 
 - fact
+- identity
 - preference
+- goal
+- constraint
 - procedure
 - lesson
 - warning
