@@ -605,12 +605,17 @@ def indexing_status(session: Session, episode: Episode) -> IndexingStatus:
             max_attempts=MAX_JOB_ATTEMPTS,
             memory_id=memory_id,
         )
+    # Chunks and vectors are written before classification, so the memory can
+    # be found while the classifier is still working, or after it has failed.
+    indexed = _episode_memory(session, episode.id)
+    memory_id = indexed.id if indexed is not None and indexed.status == "active" else None
     if episode.enrichment_status == "failed" or (job is not None and job.status == "failed"):
         return IndexingStatus(
             state="failed",
-            searchable=False,
+            searchable=memory_id is not None,
             attempt=attempt,
             max_attempts=MAX_JOB_ATTEMPTS,
+            memory_id=memory_id,
             last_error=_short_error(episode.enrichment_error or (job and job.last_error)),
         )
     if job is not None and job.status == "running":
@@ -621,9 +626,10 @@ def indexing_status(session: Session, episode: Episode) -> IndexingStatus:
         state = "queued"
     return IndexingStatus(
         state=state,
-        searchable=False,
+        searchable=memory_id is not None,
         attempt=attempt,
         max_attempts=MAX_JOB_ATTEMPTS,
+        memory_id=memory_id,
         last_error=_short_error(job.last_error) if job is not None else None,
         next_attempt_at=job.available_at if state == "retrying" else None,
     )
@@ -648,7 +654,8 @@ def wait_for_indexing(session: Session, episode: Episode, seconds: float) -> Epi
         view = episode_read(session, episode)
         session.commit()
         state = view.indexing.state if view.indexing else "queued"
-        if state in ("complete", "failed") or time.monotonic() >= deadline:
+        searchable = bool(view.indexing and view.indexing.searchable)
+        if searchable or state in ("complete", "failed") or time.monotonic() >= deadline:
             return view
         time.sleep(INDEXING_POLL_SECONDS)
 
@@ -1050,6 +1057,10 @@ def _release_before_model_calls(session: Session) -> None:
             "commit before calling enrich_memory or enrich_episode"
         )
     session.rollback()
+    # A caller that has just committed has no transaction left to roll back, and
+    # this session keeps loaded rows across commits; expire them so the write
+    # phase sees edits and deletions made while the model was running.
+    session.expire_all()
 
 
 def _content_fingerprint(subject: str, content: str) -> str:
@@ -1132,6 +1143,10 @@ def enrich_memory(
         occurred_at=revision_at or memory.valid_from,
         content_fingerprint=current_fingerprint,
     )
+    # Vectors need nothing from the classifier: write them first so semantic
+    # search finds the memory while classification is still running.
+    index_memory_chunks(session, memory)
+    session.commit()
     _release_before_model_calls(session)
 
     result = _classify_traced(f"{request.subject}\n{request.content}")
@@ -1156,7 +1171,6 @@ def enrich_memory(
         # revision that no longer exists.  update_memory already queued a fresh
         # enrichment job for the current one.
         return
-    index_memory_chunks(session, memory)
     if memory.memory_type == "fact" and result.memory_type != "fact":
         memory.memory_type = result.memory_type
     original_sensitivity = memory.sensitivity
@@ -1209,6 +1223,78 @@ def _episode_trust(episode: Episode) -> str:
     return "untrusted" if trust_level(episode.extra) == "untrusted" else "verified"
 
 
+# Confidence of an episode's memory until the classifier has scored it.
+PROVISIONAL_CONFIDENCE = 0.5
+
+
+def _episode_memory(session: Session, episode_id: UUID) -> Memory | None:
+    """The newest memory derived from an episode, whatever its status."""
+    return session.scalar(
+        select(Memory)
+        .where(Memory.episode_id == episode_id)
+        .order_by(Memory.created_at.desc())
+        .limit(1)
+    )
+
+
+def _episode_safety(episode: Episode, confidence: float) -> tuple[float, dict[str, Any]]:
+    return apply_memory_safety(
+        episode.content,
+        confidence,
+        {
+            "derived_from_episode": True,
+            **(
+                {"provenance": episode.extra["provenance"]}
+                if isinstance(episode.extra.get("provenance"), dict)
+                else {}
+            ),
+            "capture_source_trust": _episode_trust(episode),
+        },
+    )
+
+
+def _index_episode_before_classification(
+    session: Session, episode: Episode, subject: str
+) -> Memory:
+    """Store and index the episode's memory with provisional labels.
+
+    Chunking and embedding need nothing from the classifier, which can take
+    tens of seconds per record with an LLM provider and indefinitely while that
+    provider is down. The memory carries the episode's own sensitivity, the
+    deterministic safety review of its text, the default type and a provisional
+    confidence; enrich_episode replaces type and confidence, and raises
+    sensitivity, once the classifier answers.
+    """
+    confidence, metadata = _episode_safety(episode, PROVISIONAL_CONFIDENCE)
+    memory = Memory(
+        episode_id=episode.id,
+        organization_id=episode.organization_id,
+        workspace_id=episode.workspace_id,
+        project_ref=episode.project_ref,
+        task_ref=episode.task_ref,
+        run_ref=episode.run_ref,
+        owner_principal_id=episode.owner_principal_id,
+        subject=subject,
+        content=episode.content,
+        sensitivity=episode.sensitivity,
+        confidence=confidence,
+        valid_from=episode.occurred_at,
+        metadata_={**metadata, "classification": {"state": "pending"}},
+    )
+    session.add(memory)
+    session.flush()
+    from albert.models import CaptureCheckpoint, CaptureEvent
+
+    session.query(CaptureEvent).filter(CaptureEvent.episode_id == episode.id).update(
+        {CaptureEvent.derived_memory_id: memory.id}, synchronize_session=False
+    )
+    session.query(CaptureCheckpoint).filter(CaptureCheckpoint.episode_id == episode.id).update(
+        {CaptureCheckpoint.derived_memory_id: memory.id}, synchronize_session=False
+    )
+    index_memory_chunks(session, memory)
+    return memory
+
+
 def enrich_episode(session: Session, episode_id: UUID) -> None:
     episode = session.get(Episode, episode_id)
     if episode is None or episode.deleted_at is not None or episode.enrichment_status == "complete":
@@ -1229,6 +1315,18 @@ def enrich_episode(session: Session, episode_id: UUID) -> None:
         occurred_at=episode.occurred_at,
         content_fingerprint=episode.content_hash,
     )
+    memory = _episode_memory(session, episode.id)
+    if memory is None:
+        memory = _index_episode_before_classification(session, episode, subject)
+    elif memory.status != "active":
+        # Its memory was forgotten after an earlier attempt indexed it; a retry
+        # must not bring the text back.
+        episode.enrichment_status = "complete"
+        episode.enrichment_error = None
+        session.commit()
+        return
+    memory_id = memory.id
+    session.commit()
     _release_before_model_calls(session)
 
     result = _classify_traced(request.content)
@@ -1251,49 +1349,40 @@ def enrich_episode(session: Session, episode_id: UUID) -> None:
         return
     if episode.content_hash != request.content_fingerprint:
         return
-    confidence, metadata = apply_memory_safety(
-        episode.content,
-        result.confidence,
-        {
-            "derived_from_episode": True,
-            **(
-                {"provenance": episode.extra["provenance"]}
-                if isinstance(episode.extra.get("provenance"), dict)
-                else {}
-            ),
-            "capture_source_trust": _episode_trust(episode),
-        },
+    memory = session.get(Memory, memory_id, with_for_update=True)
+    if memory is None or memory.status != "active":
+        # Forgotten while the classifier ran: nothing of this result is kept.
+        forget_built_graph(
+            session,
+            organization_id=request.organization_id,
+            workspace_id=request.workspace_id,
+            source_ids=[episode.id],
+            episode_ids=[graphiti_episode_id(episode.id, request.content_fingerprint)],
+        )
+        episode.enrichment_status = "complete"
+        episode.enrichment_error = None
+        session.commit()
+        return
+    if memory.subject != subject or memory.content != episode.content:
+        # Edited while the classifier ran, so this result describes text that is
+        # gone. update_memory already queued enrichment for the current text.
+        episode.enrichment_status = "complete"
+        episode.enrichment_error = None
+        session.commit()
+        return
+    confidence, metadata = _episode_safety(episode, result.confidence)
+    labelled = {
+        key: value for key, value in (memory.metadata_ or {}).items() if key != "classification"
+    }
+    memory.metadata_ = preserve_safety_metadata(memory.metadata_, {**labelled, **metadata})
+    memory.memory_type = result.memory_type
+    memory.sensitivity = _highest_sensitivity(
+        memory.sensitivity, episode.sensitivity, result.sensitivity
     )
-    memory = Memory(
-        episode_id=episode.id,
-        organization_id=episode.organization_id,
-        workspace_id=episode.workspace_id,
-        project_ref=episode.project_ref,
-        task_ref=episode.task_ref,
-        run_ref=episode.run_ref,
-        owner_principal_id=episode.owner_principal_id,
-        subject=subject,
-        content=episode.content,
-        memory_type=result.memory_type,
-        sensitivity=_highest_sensitivity(episode.sensitivity, result.sensitivity),
-        confidence=confidence,
-        valid_from=episode.occurred_at,
-        metadata_=metadata,
-    )
-    session.add(memory)
+    memory.confidence = confidence
     # The episode holds the same text, so it must be at least as hard to read:
     # otherwise GET /v1/episodes serves what classification just restricted.
     episode.sensitivity = memory.sensitivity
-    session.flush()
-    from albert.models import CaptureCheckpoint, CaptureEvent
-
-    session.query(CaptureEvent).filter(CaptureEvent.episode_id == episode.id).update(
-        {CaptureEvent.derived_memory_id: memory.id}, synchronize_session=False
-    )
-    session.query(CaptureCheckpoint).filter(CaptureCheckpoint.episode_id == episode.id).update(
-        {CaptureCheckpoint.derived_memory_id: memory.id}, synchronize_session=False
-    )
-    index_memory_chunks(session, memory)
     with span("write_edges") as edges_span:
         closed, written = _apply_built_relationships(
             session,
