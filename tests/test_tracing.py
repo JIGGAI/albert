@@ -94,15 +94,16 @@ async def test_enrichment_job_is_traced(client: httpx.AsyncClient) -> None:
     created = await client.post("/v1/memories", json={"content": "Job tracer uses Chunker."})
     drain_jobs()
     trace = _latest("enrich_memory", memory_id=created.json()["id"])
+    # Vectors are written before the classifier is asked, so search does not wait for it.
     assert [s["name"] for s in trace.spans] == [
-        "classify",
         "chunk",
         "embed",
+        "classify",
         "write_edges",
         "link",
     ]
     assert trace.kind == "job"
-    assert trace.spans[1]["detail"]["chunks"] == 1
+    assert trace.spans[0]["detail"]["chunks"] == 1
     assert trace.spans[3]["detail"]["edges_written"] == 1
 
 
