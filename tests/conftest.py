@@ -1,22 +1,52 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
 
+# The suite must not depend on the machine it runs on. An operator's shell can
+# carry ALBERT_* settings, and an installed agent plugin leaves real credentials
+# under the home directory, which the adapters read by default: a test would
+# then talk to a live Albert. ALBERT_TEST_* selects optional integration legs.
+_SUITE_SETTINGS: set[str] = set()
+
+
+def _drop_ambient_settings() -> None:
+    for name in [name for name in os.environ if name.startswith("ALBERT_")]:
+        if not name.startswith("ALBERT_TEST_") and name not in _SUITE_SETTINGS:
+            del os.environ[name]
+
+
+_drop_ambient_settings()
+os.environ["HOME"] = tempfile.mkdtemp(prefix="albert-tests-home-")
+
 DB_PATH = Path("/tmp") / f"albert-tests-{uuid4()}.sqlite3"
 os.environ["ALBERT_DATABASE_URL"] = f"sqlite:///{DB_PATH}"
 os.environ["ALBERT_API_KEY_PEPPER"] = "test-pepper-that-is-longer-than-thirty-two-characters"
 os.environ["ALBERT_EMBEDDING_PROVIDER"] = "hashing"
 os.environ["ALBERT_EMBEDDING_DIMENSIONS"] = "64"
+_SUITE_SETTINGS.update(name for name in os.environ if name.startswith("ALBERT_"))
+
+from albert.config import Settings  # noqa: E402
+
+# A deploy tree's .env in the working directory is ambient configuration too.
+Settings.model_config["env_file"] = None
 
 from albert.api import app  # noqa: E402
 from albert.db import Base, SessionLocal, engine  # noqa: E402
 from albert.models import APIKey, Organization, Principal, Workspace  # noqa: E402
 from albert.security import issue_api_key  # noqa: E402
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Drop what collection brought in: graphiti_core calls load_dotenv() on
+    import, which copies a working-directory .env into the process environment."""
+    del session
+    _drop_ambient_settings()
 
 
 def create_identity(
