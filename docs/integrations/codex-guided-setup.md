@@ -89,19 +89,57 @@ The shell bootstrap does not claim independent DSSE verification of every Python
 dependency. Maintained uv avoids a custom Python downloader or compulsory
 Homebrew; see https://docs.astral.sh/uv/concepts/python-versions/.
 
-Run the automated mocks on Linux or macOS:
+### Pre-publication clean-Mac acceptance
+
+Build a wheel from the reviewed commit using the normal Python build tooling.
+Record its SHA-256 in your trusted build/review handoff. Transfer that wheel and
+reviewed source archive to the Mac. Do not trust a hash obtained only from the
+same untrusted download as the wheel. Then explicitly opt into development mode:
 
 ```bash
-python -m pytest tests/test_codex_setup.py tests/test_codex_lifecycle.py tests/test_capture_installer.py
+bash scripts/setup-codex.sh --development-wheel /absolute/albert_memory-0.4.6-py3-none-any.whl REVIEWED_64_HEX_SHA256
+```
+
+Replace the filename/version and digest with the reviewed artifact. This mode is
+announced before consent. It copies then verifies the exact wheel bytes installed,
+uses a separate digest-keyed development runtime, and still requires the guided
+CLI and normal signed invitation/package validation. It never silently falls back
+from the published package or bypasses the production release gate. Dependencies
+still require approved network access. No wheel is trusted solely because it is
+local. Keep the development runtime while any test hooks reference it.
+
+All inherited UV_* settings are removed (including explicit UV_CONFIG_FILE,
+mirrors, constraints and named indexes); only installer-owned settings are set.
+Standard HTTP_PROXY/HTTPS_PROXY/NO_PROXY and SSL_CERT_FILE/SSL_CERT_DIR survive for
+approved proxy/CA configuration. They are never printed. curl ignores .curlrc.
+
+### Reproducible built-wheel regression run
+
+From a development environment with project dependencies, pytest and build installed,
+run the following from the repository root. A fresh temporary target avoids stale
+installed distribution metadata without modifying the development environment:
+
+```bash
+builddir=$(mktemp -d /tmp/albert-guided-review.XXXXXX)
+.venv/bin/python -m build --wheel --outdir "$builddir/dist"
+.venv/bin/python -m pip install --no-deps --target "$builddir/package" "$builddir"/dist/*.whl
+PYTHONPATH="$builddir/package" .venv/bin/python -m pytest -o addopts= \
+  tests/test_codex_bootstrap_flow.py tests/test_codex_setup.py \
+  tests/test_codex_lifecycle.py tests/test_capture_installer.py \
+  tests/test_claude_lifecycle.py tests/test_codex_adapter.py -q
 bash -n scripts/setup-codex.sh
 ```
 
-If a development venv has stale installed distribution metadata, build a wheel
-and install it with `pip install --no-deps --target /tmp/albert-guided-package
-<your-built-wheel>`, then prefix pytest with
-`PYTHONPATH=/tmp/albert-guided-package`. This tests the built package and avoids
-changing the existing development environment. In this checkout the venv reported
-0.4.7 while source fixtures required 0.4.6; the isolated built-wheel run passed.
+This exact six-file built-wheel command passed **81 tests** on Linux (including
+10 new full shell-flow cases). The earlier three-file command covered 48 tests,
+not the broader 71-test suite that also included Claude lifecycle and Codex adapter.
+
+The shell-flow tests use actual hashing and tar extraction of a fake uv binary,
+replacing pins only in a temporary copy of the script. Both architecture branches,
+hostile inherited uv configuration, approved proxy/CA preservation, runtime reuse,
+failed-install retry, interrupted lock/incomplete-runtime recovery, unsupported
+published package rejection and verified/tampered development wheels are covered.
+No network, real invitations or real user homes are used in these tests.
 
 Before customer rollout, run real clean-Mac acceptance on BOTH architectures:
 missing Python/pipx, approved proxy/CA, denied consent, download interruption,

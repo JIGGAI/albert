@@ -549,7 +549,7 @@ def guided_preflight(paths: CodexInstallPaths) -> None:
 
 def _confirm_connect() -> None:
     typer.echo(
-        "Invitation signature, expiry, target and package verified; Albert is reachable. "
+        "Invitation signature, expiry, target and package verified; setup issuer is reachable. "
         "Connect will redeem this invitation, store a private credential, merge Albert "
         "hooks into Codex configuration, and test capture/recall. Review hook trust "
         "in Codex afterwards."

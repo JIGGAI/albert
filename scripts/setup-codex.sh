@@ -4,7 +4,16 @@ set +x
 set -eu
 umask 077
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-[ "$#" -eq 0 ] || fail 'No arguments accepted; setup links are prompted privately.'
+dev_wheel=
+dev_digest=
+if [ "$#" -ne 0 ]; then
+ [ "$#" -eq 3 ] && [ "$1" = --development-wheel ] || fail 'Usage: setup-codex.sh [--development-wheel /absolute/package.whl REVIEWED_SHA256]. Never pass setup links.'
+ dev_wheel=$2
+ dev_digest=$3
+ case "$dev_wheel" in /*.whl) ;; *) fail 'Development wheel must be an absolute wheel path.' ;; esac
+ [[ "$dev_digest" =~ ^[a-f0-9]{64}$ ]] || fail 'Expected reviewed SHA-256 must be 64 lowercase hex characters.'
+ [ -f "$dev_wheel" ] && [ ! -L "$dev_wheel" ] || fail 'Development wheel must be a regular non-symlink file.'
+fi
 [ "$(uname -s)" = Darwin ] || fail 'This bootstrap supports macOS only.'
 case "$(uname -m)" in
  arm64) target=aarch64-apple-darwin; digest=9e859ab62a9ad9a37ad8f33bb6982fd1529f1d6cd166355b77eb30fec703a5e5 ;;
@@ -56,6 +65,10 @@ printf '%s\n' 'Prepare Albert for Codex:' \
  ' - Download albert-memory from PyPI; no pipx, Homebrew, sudo, or system Python changes.' \
  ' - Then validate your invitation and ask before standard connect changes Codex hooks.' \
  'Existing Codex config is preserved by the standard transactional installer.'
+if [ -n "$dev_wheel" ]; then
+ printf '%s\n' 'DEVELOPMENT ONLY: install your explicitly selected SHA-256-verified local wheel instead of the published Albert package.' \
+ 'Only proceed if this digest came from your trusted review/build process. Dependencies still come from PyPI.'
+fi
 printf 'Allow these downloads and user-owned runtime installation? [y/N] '
 read -r consent
 [ "$consent" = y ] || [ "$consent" = Y ] || fail 'Cancelled; no runtime installed or invitation consumed.'
@@ -75,24 +88,34 @@ curl --disable --proto '=https' --proto-redir '=https' --fail --silent --locatio
 printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c - >/dev/null || fail 'uv integrity mismatch; nothing executed.'
 tar -xzf "$archive" -C "$stage"
 uv="$stage/uv-$target/uv"
+# Clear ALL inherited uv settings, including explicit UV_CONFIG_FILE, named
+# index credentials, Python mirrors, constraints, TLS bypass and future overrides.
+# Keep standard HTTPS_PROXY/HTTP_PROXY/NO_PROXY and SSL_CERT_FILE/SSL_CERT_DIR:
+# these are the supported approved corporate proxy/CA inputs; never print them.
+for setting in ${!UV_@}; do unset "$setting"; done
 export UV_PYTHON_INSTALL_DIR="$root/python"
 export UV_CACHE_DIR="$root/cache"
 export UV_PYTHON_PREFERENCE=only-managed
 export UV_NO_CONFIG=1
-# Do not permit inherited tool settings to bypass TLS or replace trusted sources.
-unset UV_INSECURE_HOST UV_PYTHON_INSTALL_MIRROR UV_PYTHON_DOWNLOADS_JSON_URL
-unset UV_INDEX UV_DEFAULT_INDEX UV_INDEX_URL UV_EXTRA_INDEX_URL
-unset UV_FIND_LINKS UV_NO_VERIFY_HASHES UV_OFFLINE
+
 source_dir=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 package_version=$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' "$source_dir/pyproject.toml")
 [ -n "$package_version" ] || fail 'Run the script from an intact reviewed Albert source checkout.'
+requirement="albert-memory==$package_version"
 envdir="$root/runtime-$package_version"
+if [ -n "$dev_wheel" ]; then
+ # Copy first, then verify the exact bytes uv will install (avoid source-file races).
+ cp "$dev_wheel" "$stage/$(basename "$dev_wheel")"
+ requirement="$stage/$(basename "$dev_wheel")"
+ printf '%s  %s\n' "$dev_digest" "$requirement" | shasum -a 256 -c - >/dev/null || fail 'Development wheel integrity mismatch; nothing installed.'
+ envdir="$root/development-$dev_digest"
+fi
 [ ! -L "$envdir" ] || fail "Runtime environment cannot be a symlink."
 if [ ! -f "$envdir/.albert-prepared" ]; then
  [ ! -e "$envdir" ] || fail 'Incomplete runtime exists; rename it for inspection before retrying.'
  "$uv" venv --python 3.12 --managed-python "$envdir" >"$stage/install.log" 2>&1 && \
  "$uv" pip install --python "$envdir/bin/python" --index-url https://pypi.org/simple \
-   "albert-memory==$package_version" >>"$stage/install.log" 2>&1 || {
+   "$requirement" >>"$stage/install.log" 2>&1 || {
    rm -rf "$envdir"
    fail 'Runtime preparation failed; no invitation consumed. Check package availability, approved proxy/CA, disk and network. Dependency output suppressed to protect proxy credentials.'
  }
