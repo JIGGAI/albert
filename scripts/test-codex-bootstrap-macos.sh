@@ -22,7 +22,10 @@ printf 'y\n' | HOME="$work/home" PATH="$work/bin:/usr/bin:/bin:/usr/sbin:/sbin" 
  > "$work/result.log" 2>&1 || status=$?
 [ "$status" -ne 0 ]
 runtime="$work/home/.local/share/albert-codex-setup/development-$digest"
-[ -f "$runtime/.albert-prepared" ] || { cat "$work/result.log"; exit 1; }
+[ -f "$runtime/.albert-prepared" ] || {
+ while IFS= read -r line; do printf '::error::%s\n' "$line"; done < "$work/result.log"
+ exit 1
+}
 "$runtime/bin/albert-codex-lifecycle" connect --help | grep -q -- --guided
 [ ! -e "$work/home/.codex/albert/credentials.json" ]
 [ ! -e "$work/home/.codex/hooks.json" ]
