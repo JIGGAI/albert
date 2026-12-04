@@ -15,6 +15,35 @@ permissions:
   contents: write
 
 jobs:
+  codex-macos:
+    # Standard public-repository runners, not paid larger runners.
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build reviewed wheel and install test dependencies
+        run: |
+          python -m pip install --constraint constraints.txt build
+          python -m build --wheel
+          python -m pip install --constraint constraints.txt dist/*.whl pytest
+      - name: Exercise native shell and signed-connect regression suites
+        run: |
+          bash -n scripts/setup-codex.sh scripts/test-codex-bootstrap-macos.sh
+          python -m pytest -o addopts= tests/test_codex_bootstrap_flow.py tests/test_codex_setup.py tests/test_codex_lifecycle.py tests/test_capture_installer.py tests/test_claude_lifecycle.py tests/test_codex_adapter.py -q
+      - name: Prepare actual managed runtime in an isolated home without redemption
+        run: |
+          wheel=$(find "$GITHUB_WORKSPACE/dist" -name '*.whl' -print -quit)
+          bash scripts/test-codex-bootstrap-macos.sh "$wheel"
+
   test:
     runs-on: ubuntu-latest
     services:

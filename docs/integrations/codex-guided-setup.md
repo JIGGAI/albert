@@ -141,6 +141,32 @@ failed-install retry, interrupted lock/incomplete-runtime recovery, unsupported
 published package rejection and verified/tampered development wheels are covered.
 No network, real invitations or real user homes are used in these tests.
 
+### CI and publication handoff
+
+The main CI workflow now includes standard macos-15 (arm64) and macos-15-intel
+runners. It runs the six regression files and scripts/test-codex-bootstrap-macos.sh,
+which downloads verified uv, prepares managed Python and the freshly built wheel
+in a temporary home, then stops at invitation EOF. Codex version detection is
+stubbed; no real invitation, credentials, hooks or customer home are used. The
+existing publish-package.yml requires successful main CI, so these jobs participate
+in the publication gate. Native CI must actually pass; adding jobs is not proof.
+Standard hosted runners are free for public repositories; do not substitute paid
+larger runners without approval.
+
+Release through the existing workflow, not manual PyPI upload:
+1. Integrate the feature commits into current main through a reviewed PR; do not
+   publish from this older feature branch or overwrite an existing PyPI version.
+2. Choose the next unpublished package version. Run the existing
+   publish-package.yml workflow from main with that version to prepare its version
+   bump PR, or use scripts/bump-package-version.py in a reviewed preparation PR.
+3. Merge the version PR, require green main CI (including both macOS jobs), then
+   run publish-package.yml again from main with the matching version. Its release
+   job uses the pypi environment and OIDC trusted publishing and creates an immutable
+   tag plus GitHub release. This external publication needs explicit authorization.
+4. Distribute the source archive from that reviewed release; its pyproject version
+   selects the matching published package. No Apple signing account is needed for
+   this terminal installer. GUI/pkg signing is a separate future product decision.
+
 Before customer rollout, run real clean-Mac acceptance on BOTH architectures:
 missing Python/pipx, approved proxy/CA, denied consent, download interruption,
 expired invitation, fresh connect, rerun, existing hooks, doctor and uninstall.
