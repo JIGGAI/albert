@@ -1,5 +1,9 @@
 # Codex integration
 
+Missing Python or pipx on a Mac? See [guided prerequisite setup](codex-guided-setup.md)
+(development feature; requires publication before customer rollout). It prepares an
+isolated runtime and then uses the same standard `connect` workflow below.
+
 ## Connect from Albert Cloud
 
 In Albert Cloud, open the Brain's **Agents** tab, choose **Codex**, and create a
