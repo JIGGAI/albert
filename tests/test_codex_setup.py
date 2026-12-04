@@ -122,7 +122,7 @@ def test_validation_before_consent_and_no_redemption(tmp_path, status):
             paths=_paths(tmp_path),
             runner=CodexRunner(),
             trust=trust,
-            package_version="0.4.6",
+            package_version="0.4.8",
             before_redeem=deny,
             http=httpx.Client(transport=httpx.MockTransport(handler)),
         )
