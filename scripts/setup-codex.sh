@@ -95,7 +95,6 @@ uv="$stage/uv-$target/uv"
 for setting in ${!UV_@}; do unset "$setting"; done
 export UV_PYTHON_INSTALL_DIR="$root/python"
 export UV_CACHE_DIR="$root/cache"
-export UV_PYTHON_PREFERENCE=only-managed
 export UV_NO_CONFIG=1
 
 source_dir=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)

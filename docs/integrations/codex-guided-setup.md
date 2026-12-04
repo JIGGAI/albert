@@ -153,7 +153,10 @@ in the publication gate. Native CI must actually pass; adding jobs is not proof.
 Standard hosted runners are free for public repositories; do not substitute paid
 larger runners without approval.
 
-Release through the existing workflow, not manual PyPI upload:
+Release through the existing workflow, not manual PyPI upload. For this delivery,
+the user owns every PR merge: automation must leave PRs open, never enable
+auto-merge, never push main, and never publish before the user merges and explicitly
+requests the release step.
 1. Integrate the feature commits into current main through a reviewed PR; do not
    publish from this older feature branch or overwrite an existing PyPI version.
 2. Choose the next unpublished package version. Run the existing
