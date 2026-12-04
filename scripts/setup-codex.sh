@@ -123,6 +123,6 @@ fi
 [ -O "$envdir" ] && [ ! -L "$envdir/bin" ] && \
  [ -x "$envdir/bin/albert-codex-lifecycle" ] || fail "Prepared runtime ownership or executable is invalid."
 # Keep the stable venv: hook wrappers reference its interpreter.
-"$envdir/bin/albert-codex-lifecycle" connect --help 2>/dev/null | grep -q -- --guided || \
+NO_COLOR=1 TERM=dumb "$envdir/bin/albert-codex-lifecycle" connect --help 2>/dev/null | grep -q -- --guided || \
  fail "Published Albert package lacks guided setup. Operator: release this feature before distributing this bootstrap; no invitation consumed."
 "$envdir/bin/albert-codex-lifecycle" connect --guided

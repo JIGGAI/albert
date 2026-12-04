@@ -20,13 +20,14 @@ status=0
 printf 'y\n' | HOME="$work/home" PATH="$work/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
  bash scripts/setup-codex.sh --development-wheel "$wheel" "$digest" \
  > "$work/result.log" 2>&1 || status=$?
-[ "$status" -ne 0 ]
+[ "$status" -ne 0 ] || { echo "::error::Bootstrap unexpectedly succeeded without an invitation"; exit 1; }
 runtime="$work/home/.local/share/albert-codex-setup/development-$digest"
 [ -f "$runtime/.albert-prepared" ] || {
  while IFS= read -r line; do printf '::error::%s\n' "$line"; done < "$work/result.log"
  exit 1
 }
-"$runtime/bin/albert-codex-lifecycle" connect --help | grep -q -- --guided
-[ ! -e "$work/home/.codex/albert/credentials.json" ]
-[ ! -e "$work/home/.codex/hooks.json" ]
+NO_COLOR=1 TERM=dumb "$runtime/bin/albert-codex-lifecycle" connect --help > "$work/help.txt"
+grep -q -- --guided "$work/help.txt" || { echo "::error::Prepared CLI help does not expose plain guided option"; exit 1; }
+[ ! -e "$work/home/.codex/albert/credentials.json" ] || { echo "::error::Unexpected credential file"; exit 1; }
+[ ! -e "$work/home/.codex/hooks.json" ] || { echo "::error::Unexpected hook configuration"; exit 1; }
 echo 'Native managed runtime prepared; invitation EOF failed safely without credentials/hooks.'
