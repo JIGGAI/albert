@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from albert.capture_promotion import promote_capture_checkpoint
 from albert.db import SessionLocal
-from albert.models import CaptureCheckpoint, CaptureEvent, Job, Memory
+from albert.models import CaptureCheckpoint, CaptureEvent, Episode, Job, Memory
 
 from .conftest import create_identity, drain_jobs
 
@@ -210,3 +210,170 @@ async def test_user_goal_with_content_is_promoted_and_continuations_are_not(
         # The default profile trusts what the user typed; assistant output is not.
         assert memory.metadata_["capture_source_trust"] == "verified"
         assert events[0].source_trust == "verified"
+
+
+async def test_user_prompts_that_only_steer_the_agent_are_not_memories(
+    client: httpx.AsyncClient,
+) -> None:
+    checkpoint_id = await _capture(
+        client,
+        [
+            ("user_goal", "Can you check the worker logs for the failing enrichment job?"),
+            ("user_goal", "Proceed with the TenHost SDR knowledge audit."),
+            ("user_goal", "Remember that Devon is vegetarian and prefers morning meetings."),
+        ],
+    )
+    drain_jobs()
+
+    with SessionLocal() as session:
+        checkpoint = session.get(CaptureCheckpoint, checkpoint_id)
+        assert checkpoint is not None
+        assert checkpoint.promotion_status == "complete"
+        assert checkpoint.metadata_["promoted_count"] == 1
+        assert checkpoint.metadata_["discarded_count"] == 2
+        events = list(
+            session.scalars(
+                select(CaptureEvent)
+                .where(CaptureEvent.session_id == checkpoint.session_id)
+                .order_by(CaptureEvent.sequence)
+            )
+        )
+        assert events[0].derived_memory_id is None
+        assert events[1].derived_memory_id is None
+        kept = session.get(Memory, events[2].derived_memory_id)
+        assert kept is not None and kept.status == "active"
+        assert kept.memory_type == "preference"
+        for event in events[:2]:
+            # The prompt stays an episode for session context; its memory is gone.
+            episode = session.get(Episode, event.episode_id)
+            assert episode is not None and episode.deleted_at is None
+            assert episode.extra["capture_promotion_decision"] == "discard"
+            assert episode.enrichment_status == "complete"
+            remaining = list(
+                session.scalars(
+                    select(Memory).where(
+                        Memory.episode_id == event.episode_id, Memory.status == "active"
+                    )
+                )
+            )
+            assert remaining == []
+
+
+async def test_failure_summary_is_a_lesson_only_when_it_contains_one(
+    client: httpx.AsyncClient,
+) -> None:
+    checkpoint_id = await _capture(
+        client,
+        [
+            ("failure_summary", "Codex turn interrupted by the user."),
+            (
+                "failure_summary",
+                "Deploy failed because the migration lock was still held; "
+                "root cause: a stale advisory lock from the aborted run.",
+            ),
+        ],
+    )
+    drain_jobs()
+
+    with SessionLocal() as session:
+        checkpoint = session.get(CaptureCheckpoint, checkpoint_id)
+        assert checkpoint is not None and checkpoint.promotion_status == "complete"
+        events = list(
+            session.scalars(
+                select(CaptureEvent)
+                .where(CaptureEvent.session_id == checkpoint.session_id)
+                .order_by(CaptureEvent.sequence)
+            )
+        )
+        transient = session.get(Memory, events[0].derived_memory_id)
+        lesson = session.get(Memory, events[1].derived_memory_id)
+        assert transient is not None and transient.memory_type == "task_result"
+        assert lesson is not None and lesson.memory_type == "lesson"
+
+
+async def test_promotion_keeps_the_classifier_label(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import albert.services as services
+    from albert.classifier import Classification
+
+    def model(text: str) -> Classification:
+        label = "goal" if "launch" in text else "request"
+        return Classification(memory_type=label, sensitivity="internal", confidence=0.9)
+
+    monkeypatch.setattr(services, "classify", model)
+    checkpoint_id = await _capture(
+        client,
+        [
+            # No keyword cue: only the model knows this is a goal, and it must stand.
+            ("assistant_outcome", "Ship the HairMX migration before the January launch."),
+            # The deterministic cue misses this prompt; the model's label discards it.
+            ("user_goal", "The HairMX migration status and where we stopped, in one paragraph."),
+            # A decision event is a decision whatever the model says.
+            ("decision", "Decision: the HairMX launch is on the January calendar."),
+        ],
+    )
+    drain_jobs()
+
+    with SessionLocal() as session:
+        checkpoint = session.get(CaptureCheckpoint, checkpoint_id)
+        assert checkpoint is not None and checkpoint.promotion_status == "complete"
+        assert checkpoint.metadata_["promoted_count"] == 2
+        events = list(
+            session.scalars(
+                select(CaptureEvent)
+                .where(CaptureEvent.session_id == checkpoint.session_id)
+                .order_by(CaptureEvent.sequence)
+            )
+        )
+        goal = session.get(Memory, events[0].derived_memory_id)
+        assert goal is not None and goal.memory_type == "goal"
+        assert events[1].derived_memory_id is None
+        decision = session.get(Memory, events[2].derived_memory_id)
+        assert decision is not None and decision.memory_type == "decision"
+
+
+async def test_explicit_writes_are_never_relabelled_as_requests(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import albert.services as services
+    from albert.classifier import Classification
+
+    monkeypatch.setattr(
+        services,
+        "classify",
+        lambda text: Classification(memory_type="request", sensitivity="internal", confidence=0.9),
+    )
+    created = await client.post(
+        "/v1/memories", json={"content": "Can you check the worker logs every morning?"}
+    )
+    assert created.status_code == 201, created.text
+    drain_jobs()
+    with SessionLocal() as session:
+        memory = session.get(Memory, UUID(created.json()["id"]))
+        assert memory is not None
+        assert memory.status == "active"
+        assert memory.memory_type == "fact"
+
+
+@pytest.mark.parametrize(
+    ("event_class", "content", "classified", "expected"),
+    [
+        ("decision", "We go with us-east-1.", "fact", "decision"),
+        ("vcs_checkpoint", "Committed the migration.", "fact", "project_state"),
+        ("failure_summary", "Turn interrupted by the user.", "fact", "task_result"),
+        ("failure_summary", "Turn interrupted by the user.", "lesson", "lesson"),
+        ("failure_summary", "Deploy failed because the lock was held.", None, "lesson"),
+        ("user_goal", "Devon prefers morning meetings.", "preference", "preference"),
+        ("assistant_outcome", "Procedure: first migrate, then verify.", None, "procedure"),
+        ("assistant_outcome", "Procedure: first migrate, then verify.", "fact", "procedure"),
+        ("assistant_outcome", "The ledger lives in Rigel.", "request", "fact"),
+        ("assistant_outcome", "The ledger lives in Rigel.", None, "fact"),
+    ],
+)
+def test_resolve_memory_type(
+    event_class: str, content: str, classified: str | None, expected: str
+) -> None:
+    from albert.capture_promotion import resolve_memory_type
+
+    assert resolve_memory_type(event_class, content, classified) == expected

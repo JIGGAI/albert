@@ -1171,7 +1171,9 @@ def enrich_memory(
         # revision that no longer exists.  update_memory already queued a fresh
         # enrichment job for the current one.
         return
-    if memory.memory_type == "fact" and result.memory_type != "fact":
+    if memory.memory_type == "fact" and result.memory_type not in {"fact", "request"}:
+        # An explicit write that reads like a request is still what its author
+        # chose to store; only captured prompts are discarded as requests.
         memory.memory_type = result.memory_type
     original_sensitivity = memory.sensitivity
     memory.sensitivity = _highest_sensitivity(memory.sensitivity, result.sensitivity)
@@ -1370,12 +1372,46 @@ def enrich_episode(session: Session, episode_id: UUID) -> None:
         episode.enrichment_error = None
         session.commit()
         return
+    event_class = episode.extra.get("capture_event_class")
+    if (
+        episode.source_type == "automatic_capture"
+        and event_class == "user_goal"
+        and result.memory_type == "request"
+    ):
+        # The user only asked the agent to do something: the prompt stays an
+        # episode for session context, but it is not knowledge. Promotion sees
+        # the decision and skips the event (see capture_promotion).
+        forget_built_graph(
+            session,
+            organization_id=request.organization_id,
+            workspace_id=request.workspace_id,
+            source_ids=[episode.id],
+            episode_ids=[graphiti_episode_id(episode.id, request.content_fingerprint)],
+        )
+        _scrub_memory(session, memory, utcnow())
+        from albert.models import CaptureEvent
+
+        session.query(CaptureEvent).filter(CaptureEvent.episode_id == episode.id).update(
+            {CaptureEvent.derived_memory_id: None}, synchronize_session=False
+        )
+        episode.extra = {**episode.extra, "capture_promotion_decision": "discard"}
+        episode.enrichment_status = "complete"
+        episode.enrichment_error = None
+        session.commit()
+        return
     confidence, metadata = _episode_safety(episode, result.confidence)
     labelled = {
         key: value for key, value in (memory.metadata_ or {}).items() if key != "classification"
     }
     memory.metadata_ = preserve_safety_metadata(memory.metadata_, {**labelled, **metadata})
-    memory.memory_type = result.memory_type
+    if isinstance(event_class, str) and labelled.get("automatic_capture_promotion"):
+        # Promotion ran before the classifier answered: apply its label the way
+        # promotion would have, so the event class still wins where it should.
+        from albert.capture_promotion import resolve_memory_type
+
+        memory.memory_type = resolve_memory_type(event_class, episode.content, result.memory_type)
+    else:
+        memory.memory_type = result.memory_type
     memory.sensitivity = _highest_sensitivity(
         memory.sensitivity, episode.sensitivity, result.sensitivity
     )

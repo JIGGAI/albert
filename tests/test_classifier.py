@@ -208,3 +208,33 @@ def test_default_profile_buckets_are_classifier_types() -> None:
         for memory_type in memory_types
     }
     assert bucket_types <= set(classifier.MEMORY_TYPES)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Can you check the worker logs for the failing job?", True),
+        ("Proceed with the TenHost SDR knowledge audit.", True),
+        ("Let's pick up the HairMX migration where we stopped.", True),
+        ("What does the console show for the dev workspace?", True),
+        ("Agreed. I moved ahead of the evidence; ask RJ what exists first.", True),
+        # Anything handed over to keep is knowledge, whatever its shape.
+        ("Remember that Devon is vegetarian and prefers morning meetings.", False),
+        ("Please note that deploys are frozen until the January launch.", False),
+        ("From now on, open a pull request instead of pushing to main.", False),
+        # Statements that merely start with a question word or verb are not requests.
+        ("However the deploy failed because the migration lock was held.", False),
+        ("Whatever the cell reports, the gateway owns the session state.", False),
+        ("Runbooks live in /srv/docs and are committed with each change.", False),
+        ("Albert uses PostgreSQL for canonical records.", False),
+        ("We use Postgres 17 on the Spark. The vector index is HNSW. Should we tune it?", False),
+    ],
+)
+def test_request_cue(text: str, expected: bool) -> None:
+    assert classifier.is_request_text(text) is expected
+
+
+def test_heuristic_labels_steering_prompts_as_requests() -> None:
+    assert heuristic_classify("Can you check the worker logs?").memory_type == "request"
+    # Standing-fact cues win over the request shape.
+    assert heuristic_classify("Please remember I prefer squash merges.").memory_type == "preference"
