@@ -31,6 +31,7 @@ VERSION_FILES = (
     "tests/test_albert_connect_skill.py",
     "tests/test_capture_installer.py",
     "tests/test_codex_lifecycle.py",
+    "tests/test_codex_setup.py",
     "tests/test_openclaw_package_contract.py",
     "tests/test_release_bundle.py",
 )

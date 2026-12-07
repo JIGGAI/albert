@@ -198,9 +198,19 @@ the session's durable events into searchable memories: `user_goal`,
 `assistant_outcome`, `selected_tool_outcome`, `decision`, `correction`,
 `failure_summary`, `vcs_checkpoint` and `pre_compaction_checkpoint`. Events
 shorter than 12 characters, plain chatter ("ok", "thanks") and user prompts that
-only steer the turn ("thanks, keep going") are skipped; identical content is
-deduplicated, and a `correction` supersedes the earlier claim about the same
-subject.
+only steer the turn ("thanks, keep going") are skipped, and so is a `user_goal`
+the classifier labels `request`: a prompt, question or instruction about the
+task at hand that states nothing durable ("proceed with the audit", "can you
+check the worker logs?"). Its episode stays for session context; no memory is
+kept. Without a model a deterministic cue (questions, imperative openers) makes
+the same call. Identical content is deduplicated, and a `correction` supersedes
+the earlier claim about the same subject.
+
+A promoted memory's type comes from the event class where the adapter already
+knows what it captured (`decision` is a decision, checkpoints are
+`project_state`), otherwise from the classifier's label. A `failure_summary` is a
+`lesson` only when it contains one ("root cause", "failed because"); a
+transient failure is a `task_result`.
 
 **Profiles decide what is kept.** A profile lists the event classes it accepts,
 which metadata fields each class may keep (everything else is dropped before

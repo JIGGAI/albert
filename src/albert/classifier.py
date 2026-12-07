@@ -88,6 +88,64 @@ def _clauses(text: str) -> list[str]:
     return [clause.strip() for clause in _CLAUSE_SPLIT.split(text) if clause and clause.strip()]
 
 
+# A prompt that only asks the agent to do or explain something for the current task.
+# Capture stores every user prompt as an episode; without this cue each one also
+# became a "fact" memory ("proceed with the audit", "can you check the logs?").
+_REQUEST_OPENER = re.compile(
+    r"^(?:proceed|let's|lets|please|(?:can|could|would|will|do|did) you|go ahead|agreed|"
+    r"continue|carry on|pick up|check|look (?:at|into)|read|review|fix|run|show me|give me|"
+    r"tell me|walk me|help me|explain|summari[sz]e|find|search|try|should|shall|"
+    r"what|how|why|when|where|which|who)\b",
+    re.I,
+)
+# Prompts that hand the agent something to keep are knowledge, whatever their shape.
+_KEEP_CUES = (
+    "remember",
+    "note that",
+    "for the record",
+    "fyi",
+    "keep in mind",
+    "going forward",
+    "from now on",
+    "always",
+    "never",
+    "my name",
+    "i am ",
+    "i'm ",
+    "we are ",
+    "we're ",
+    "prefer",
+    "we use ",
+    "we decided",
+    "decision",
+    "the rule",
+    "policy",
+    "deadline",
+    "budget",
+)
+
+
+def is_request_text(text: str) -> bool:
+    """Whether a user prompt only steers the agent and states nothing durable.
+
+    Deterministic companion of the model's ``request`` label for installs without
+    an LLM, and for the moment before the classifier has answered. It is
+    deliberately narrow: a prompt that carries anything worth keeping is not a
+    request, and a prompt it cannot read stays whatever the classifier said.
+    """
+    stripped = " ".join(text.split())
+    if not stripped:
+        return False
+    lowered = stripped.casefold()
+    if any(cue in lowered for cue in _KEEP_CUES):
+        return False
+    if len(stripped) > 600:
+        return False
+    if stripped.endswith("?") and stripped.count(".") <= 1:
+        return True
+    return _REQUEST_OPENER.match(stripped) is not None
+
+
 # Standing facts about a person, agent or organization. These types feed standing
 # profiles (see profiles.py), so the cues are deliberately narrow: a wrong "fact" is
 # merely unprofiled, a wrong "constraint" becomes a rule the profile asserts.
@@ -113,6 +171,8 @@ def heuristic_classify(text: str) -> Classification:
         memory_type = "identity"
     elif any(word in lowered for word in _PREFERENCE_CUES):
         memory_type = "preference"
+    elif is_request_text(text):
+        memory_type = "request"
     else:
         memory_type = "fact"
 
@@ -161,6 +221,10 @@ MEMORY_TYPES = (
     "recurring_pattern",
     "reminder",
     "summary",
+    # A prompt, question or instruction to the agent about the current task that
+    # states nothing durable. Capture discards the memory and keeps the episode;
+    # an explicit write is never relabelled to it (see services.enrich_memory).
+    "request",
 )
 SENSITIVITIES = ("public", "internal", "confidential", "restricted")
 # The closed vocabulary for entity types. A model asked for "one lowercase word"
@@ -338,6 +402,11 @@ small knowledge graph from it. Return only a JSON object with these keys:
   what must always or never happen). Use "warning" for a dangerous behavior or pitfall
   of a system rather than a rule someone set, "decision" for a choice made once with
   its rationale, and "fact" for stable information that is none of the above.
+  Use "request" for a prompt, question or instruction addressed to the agent about the
+  task at hand ("proceed with the audit", "can you check the worker logs?", "let's pick
+  up the migration") that states nothing worth keeping once the task is done. If such a
+  prompt also carries a lasting fact, preference, goal, constraint or decision, label it
+  by that content instead of "request".
 - sensitivity: exactly one of {", ".join(SENSITIVITIES)}. Use "internal" for ordinary
   working notes, plans, procedures and business detail. Use "confidential" only when the
   text contains personal data about named individuals, pay, health, legal or financial
