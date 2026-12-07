@@ -157,7 +157,7 @@ def _package_version() -> str:
     try:
         return importlib.metadata.version("albert-memory")
     except importlib.metadata.PackageNotFoundError:
-        return "0.4.7"
+        return "0.4.8"
 
 
 @dataclass(frozen=True)
@@ -928,6 +928,7 @@ def redeem_setup_link(
     package_version: str | None = None,
     http: httpx.Client | None = None,
     pending_path: Path | None = None,
+    before_redeem: Callable[[], None] | None = None,
 ) -> None:
     """Redeem a signed one-time setup link and hand the credential to ``install``.
 
@@ -976,6 +977,8 @@ def redeem_setup_link(
             trust=trust,
             package_version=installed_package_version,
         )
+        if before_redeem is not None:
+            before_redeem()
         compensation_url = manifest.compensation_url
         redemption = {
             "agent_name": agent_name,

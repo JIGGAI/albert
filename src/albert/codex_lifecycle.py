@@ -376,6 +376,7 @@ def connect_codex(
     http: httpx.Client | None = None,
     brain_check: Callable[[str, str, str, str | None], None] | None = None,
     hook_source: Path | None = None,
+    before_redeem: Callable[[], None] | None = None,
 ) -> tuple[int, int, int]:
     """Redeem a Cloud or self-hosted one-time setup link made for Codex and install."""
     # Detect before redeeming so an unsupported host never consumes the link.
@@ -404,6 +405,7 @@ def connect_codex(
         package_version=package_version,
         http=http,
         pending_path=pending_connect_path(paths.root),
+        before_redeem=before_redeem,
     )
     return detected[0]
 
@@ -522,8 +524,43 @@ def install_command(
         raise typer.Exit(1) from None
 
 
+def guided_preflight(paths: CodexInstallPaths) -> None:
+    """Check local state without creating hooks, credentials, or consuming a link."""
+    _detect_codex(_run)
+    try:
+        assert_owned_install_root(paths.root, expected_marker=PLUGIN_ID)
+    except HostTargetError as exc:
+        raise InstallError(str(exc)) from None
+    current = _load_hooks(paths.hooks_config)
+    source = Path(__file__).with_name("codex_hooks") / "hooks.json"
+    _merge_hooks(current, _configured_hooks(source, paths.adapter), paths.adapter)
+    for destination in (paths.root, paths.hooks_config):
+        for ancestor in destination.parents:
+            if ancestor.is_symlink():
+                raise InstallError("configuration path contains a symlink")
+        ancestor = destination.parent
+        while not ancestor.exists():
+            ancestor = ancestor.parent
+        if not ancestor.is_dir() or not os.access(ancestor, os.W_OK):
+            raise InstallError("Codex configuration location is not writable")
+        if shutil.disk_usage(ancestor).free < 64 * 1024 * 1024:
+            raise InstallError("at least 64 MiB free space required for Codex setup")
+
+
+def _confirm_connect() -> None:
+    typer.echo(
+        "Invitation signature, expiry, target and package verified; setup issuer is reachable. "
+        "Connect will redeem this invitation, store a private credential, merge Albert "
+        "hooks into Codex configuration, and test capture/recall. Review hook trust "
+        "in Codex afterwards."
+    )
+    if not typer.confirm("Allow standard connect to proceed?", default=False):
+        raise InstallError("cancelled before redemption; invitation not consumed")
+
+
 @app.command("connect")
 def connect_command(
+    guided: bool = typer.Option(False, "--guided", help="Preflight and confirm before redemption."),
     link_stdin: bool = typer.Option(
         False, "--link-stdin", help="Read the one-time link from private standard input."
     ),
@@ -534,10 +571,14 @@ def connect_command(
         help="Read the one-time link from an already-open private file descriptor.",
     ),
 ) -> None:
-    """Connect Codex with an Albert Cloud one-time link."""
+    """Connect Codex with a signed Cloud or self-hosted one-time link."""
     try:
+        if guided:
+            guided_preflight(_default_paths())
         version = connect_codex(
-            link_url=read_private_link(link_stdin, link_fd), paths=_default_paths()
+            link_url=read_private_link(link_stdin, link_fd),
+            paths=_default_paths(),
+            before_redeem=_confirm_connect if guided else None,
         )
         _echo_verification(version)
         typer.echo(
