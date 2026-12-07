@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from albert.classifier import is_request_text
 from albert.memory_safety import apply_memory_safety
 from albert.models import AuditEvent, CaptureCheckpoint, CaptureEvent, Episode, Memory, utcnow
 from albert.recorder import current_recorder
@@ -51,21 +52,46 @@ def _claim_subject(content: str) -> str | None:
     return _normalized(match.group(1)) if match else None
 
 
-def _memory_type(event: CaptureEvent) -> str:
-    if event.event_class == "decision":
+def classified_type(memory: Memory | None) -> str | None:
+    """The classifier's label for a memory, or None while classification is pending."""
+    if memory is None:
+        return None
+    classification = (memory.metadata_ or {}).get("classification")
+    if isinstance(classification, dict) and classification.get("state") == "pending":
+        return None
+    return memory.memory_type
+
+
+def resolve_memory_type(event_class: str, content: str, classified: str | None) -> str:
+    """The type a promoted memory gets, from its event class and the classifier's label.
+
+    The event class wins where the adapter already knows what it captured: a
+    ``decision`` event is a decision and a checkpoint is project state. A failure
+    summary is a lesson only when it contains one; a transient tool error is a
+    task result. Otherwise the classifier's label stands, and the keyword cues
+    only fill in while it has not answered.
+    """
+    if event_class == "decision":
         return "decision"
-    if event.event_class == "failure_summary" or _LESSON.search(event.content):
-        return "lesson"
-    if _PROCEDURE.search(event.content):
-        return "procedure"
-    if event.event_class in {"vcs_checkpoint", "pre_compaction_checkpoint"}:
+    if event_class in {"vcs_checkpoint", "pre_compaction_checkpoint"}:
         return "project_state"
+    if event_class == "failure_summary":
+        if classified in {"lesson", "warning"} or _LESSON.search(content):
+            return "lesson"
+        return "task_result"
+    if classified not in (None, "fact", "request"):
+        return classified
+    if _LESSON.search(content):
+        return "lesson"
+    if _PROCEDURE.search(content):
+        return "procedure"
     return "fact"
 
 
 def _fingerprint(event: CaptureEvent) -> str:
-    material = f"{_memory_type(event)}\0{_normalized(event.content)}"
-    return hashlib.sha256(material.encode()).hexdigest()
+    # Content alone: the same statement captured as a decision and again as an
+    # outcome is one memory, and the type no longer depends on the event only.
+    return hashlib.sha256(_normalized(event.content).encode()).hexdigest()
 
 
 def _durable(event: CaptureEvent) -> bool:
@@ -76,6 +102,20 @@ def _durable(event: CaptureEvent) -> bool:
         and not _CHATTER.match(content)
         and not (event.event_class == "user_goal" and _CONTINUATION.match(content))
     )
+
+
+def _is_request(event: CaptureEvent, memory: Memory | None) -> bool:
+    """A user prompt that only asked the agent to do something is not a memory.
+
+    The classifier's ``request`` label decides once it has answered; until then,
+    or without a model, the deterministic cue in the classifier module does.
+    """
+    if event.event_class != "user_goal":
+        return False
+    classified = classified_type(memory)
+    if classified is not None:
+        return classified == "request"
+    return is_request_text(event.content)
 
 
 def _promotion_metadata(
@@ -231,7 +271,15 @@ def promote_capture_checkpoint(session: Session, checkpoint_id: UUID) -> None:
             enrich_episode(session, event.episode_id)
             memory = _event_memory(session, event)
         if memory is None:
+            episode = session.get(Episode, event.episode_id) if event.episode_id else None
+            if episode is not None and episode.extra.get("capture_promotion_decision") == "discard":
+                # The classifier labelled it a request while enriching it just now.
+                event.derived_memory_id = None
+                continue
             raise RuntimeError(f"capture event {event.id} has no derived memory")
+        if _is_request(event, memory):
+            _discard_memory(session, event, memory)
+            continue
         fingerprint = _fingerprint(event)
         canonical = _existing_canonical(session, event, fingerprint)
         if canonical is not None and canonical.id != memory.id:
@@ -239,7 +287,9 @@ def promote_capture_checkpoint(session: Session, checkpoint_id: UUID) -> None:
             event.derived_memory_id = canonical.id
             promoted.append(canonical)
             continue
-        memory.memory_type = _memory_type(event)
+        memory.memory_type = resolve_memory_type(
+            event.event_class, event.content, classified_type(memory)
+        )
         memory.sensitivity = max(
             memory.sensitivity, event.sensitivity, key=_SENSITIVITY.index
         )
