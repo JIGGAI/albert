@@ -105,7 +105,10 @@ The classifier requests JSON containing memory type, sensitivity, entities, and
 typed relationships, and tells the model the allowed values for each label.
 Output is parsed, bounded (40 entities, 60 relationships) and validated before
 it reaches storage; a label outside the vocabulary falls back to `fact` or
-`internal` rather than failing the memory's indexing. The model must accept
+`internal` rather than failing the memory's indexing, and an entity type outside
+`classifier.ENTITY_TYPES` is mapped to its nearest word or to `concept`. Entities
+are identified by name within a scope, so a model that calls the same thing a
+"system" once and a "product" next time still lands on one entity. The model must accept
 `temperature: 0` and `response_format: json_object`.
 
 Pick a model that reliably returns relationships, not only entities. On a

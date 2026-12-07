@@ -52,7 +52,7 @@ def main() -> None:
             text(
                 "SELECT index.indnullsnotdistinct FROM pg_index AS index "
                 "JOIN pg_class AS relation ON relation.oid = index.indexrelid "
-                "WHERE relation.relname = 'uq_entities_scope_name_type'"
+                "WHERE relation.relname = 'uq_entities_scope_name'"
             )
         )
         if nulls_not_distinct is not True:

@@ -499,3 +499,42 @@ async def test_the_api_works_end_to_end_on_falkordb(client, identity) -> None:  
         assert [edge["relation_type"] for edge in remaining] == ["owns"]
     finally:
         set_graph_store(None)
+
+
+def test_an_entity_is_one_per_name_whatever_its_type(store, session) -> None:  # type: ignore[no-untyped-def]
+    """The classifier types the same name differently from memory to memory;
+    the name is the identity and a placeholder type gives way to a specific one."""
+    org, ws = uuid4(), uuid4()
+    first, _ = _add(
+        store,
+        session,
+        org,
+        ws,
+        ExtractedRelationship(
+            ExtractedEntity("Albert", "concept"), "uses", ExtractedEntity("PostgreSQL", "database")
+        ),
+    )
+    second, _ = _add(
+        store,
+        session,
+        org,
+        ws,
+        ExtractedRelationship(
+            ExtractedEntity("albert", "product"), "runs_on", ExtractedEntity("DGX Spark", "system")
+        ),
+    )
+    third, _ = _add(
+        store,
+        session,
+        org,
+        ws,
+        ExtractedRelationship(
+            ExtractedEntity("Albert 0.4.4", "person"), "owns", ExtractedEntity("Console", "tool")
+        ),
+    )
+    assert first.source.id == second.source.id == third.source.id
+    albert = store.get_entity(session, entity_id=first.source.id, organization_id=org)
+    assert albert is not None
+    # "concept" was a placeholder; the first specific type stands and later ones do not flip it.
+    assert albert.entity_type == "product"
+    assert store.counts(session, when=datetime.now(UTC))[org] == (4, 3)

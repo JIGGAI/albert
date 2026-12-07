@@ -23,7 +23,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.orm import Session
 
 from albert.classifier import ExtractedEntity, ExtractedRelationship
-from albert.graph_store import GraphEntity, StoredRelationship
+from albert.graph_store import GraphEntity, StoredRelationship, canonical_name
 from albert.schemas import RelationshipRead
 
 NO_WORKSPACE = ""
@@ -36,10 +36,6 @@ VALID_AT = "r.valid_from <= $when AND (r.valid_until IS NULL OR r.valid_until > 
 # "*" means every workspace.
 IN_SCOPE_R = "($ws = '*' OR r.workspace_id IN [$ws, $shared])"
 IN_SCOPE_E = "($ws = '*' OR e.workspace_id IN [$ws, $shared])"
-
-
-def _canonical(value: str) -> str:
-    return re.sub(r"\s+", " ", value).strip().casefold()
 
 
 def _ws(workspace_id: UUID | None) -> str:
@@ -127,19 +123,22 @@ class CypherGraphStore:
         rows = self._run(
             """
             MERGE (e:Entity {organization_id: $org, workspace_id: $ws,
-                             canonical_name: $canonical, entity_type: $type})
-            ON CREATE SET e.id = $id, e.name = $name, e.description = $description,
-                          e.confidence = $confidence, e.created_at = $now, e.updated_at = $now
+                             canonical_name: $canonical})
+            ON CREATE SET e.id = $id, e.name = $name, e.entity_type = $type,
+                          e.description = $description, e.confidence = $confidence,
+                          e.created_at = $now, e.updated_at = $now
             ON MATCH SET e.confidence = CASE WHEN e.confidence < $confidence
                                              THEN $confidence ELSE e.confidence END,
                          e.description = CASE WHEN e.description = '' THEN $description
                                               ELSE e.description END,
+                         e.entity_type = CASE WHEN e.entity_type = 'concept' THEN $type
+                                              ELSE e.entity_type END,
                          e.updated_at = $now
             RETURN e.id
             """,
             org=str(organization_id),
             ws=_ws(workspace_id),
-            canonical=_canonical(entity.name),
+            canonical=canonical_name(entity.name),
             type=entity.entity_type,
             id=str(uuid4()),
             name=entity.name,
@@ -328,7 +327,7 @@ class CypherGraphStore:
             """
             MATCH (e:Entity {organization_id: $org, workspace_id: $ws}),
                   (t:Entity {organization_id: $org, workspace_id: $to})
-            WHERE t.canonical_name = e.canonical_name AND t.entity_type = e.entity_type
+            WHERE t.canonical_name = e.canonical_name
             RETURN e.id, t.id
             """,
             org=org,

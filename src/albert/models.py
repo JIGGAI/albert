@@ -630,12 +630,13 @@ class MemoryChunk(Base):
 class Entity(Base, TimestampMixin):
     __tablename__ = "entities"
     __table_args__ = (
+        # One entity per name in a scope: the type is an attribute the classifier
+        # may refine, not part of the identity (migration 0022).
         Index(
-            "uq_entities_scope_name_type",
+            "uq_entities_scope_name",
             "organization_id",
             "workspace_id",
             "canonical_name",
-            "entity_type",
             unique=True,
             postgresql_nulls_not_distinct=True,
         ),

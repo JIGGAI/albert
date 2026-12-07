@@ -11,14 +11,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
 from albert.classifier import ExtractedEntity, ExtractedRelationship
-from albert.graph_store import GraphEntity, StoredRelationship
+from albert.graph_store import GraphEntity, StoredRelationship, canonical_name
 from albert.models import Entity, Relationship
 from albert.schemas import RelationshipRead
 from albert.scope import in_workspace
-
-
-def canonical_name(value: str) -> str:
-    return re.sub(r"\s+", " ", value).strip().casefold()
 
 
 def upsert_entity(
@@ -34,13 +30,10 @@ def upsert_entity(
             Entity.organization_id == organization_id,
             Entity.workspace_id == workspace_id,
             Entity.canonical_name == canonical,
-            Entity.entity_type == entity.entity_type,
         )
     )
     if existing is not None:
-        if entity.description and not existing.description:
-            existing.description = entity.description
-        existing.confidence = max(existing.confidence, entity.confidence)
+        _refine_entity(existing, entity)
         return existing
     record = Entity(
         organization_id=organization_id,
@@ -62,12 +55,26 @@ def upsert_entity(
                 Entity.organization_id == organization_id,
                 Entity.workspace_id == workspace_id,
                 Entity.canonical_name == canonical,
-                Entity.entity_type == entity.entity_type,
             )
         )
         if existing is None:
             raise
+        _refine_entity(existing, entity)
         return existing
+
+
+def _refine_entity(existing: Entity, entity: ExtractedEntity) -> None:
+    """Fold a repeat sighting into the entity it names.
+
+    The name is the identity; the type is an attribute. A specific type replaces
+    the placeholder "concept", otherwise the first sighting's type stands so the
+    graph does not flip between "system" and "product" with the model's mood.
+    """
+    if existing.entity_type == "concept" and entity.entity_type != "concept":
+        existing.entity_type = entity.entity_type
+    if entity.description and not existing.description:
+        existing.description = entity.description
+    existing.confidence = max(existing.confidence, entity.confidence)
 
 
 def add_relationship(
@@ -425,8 +432,7 @@ class PostgresGraphStore:
                     if to_workspace_id is None
                     else target.workspace_id == to_workspace_id
                 )
-                & (target.canonical_name == Entity.canonical_name)
-                & (target.entity_type == Entity.entity_type),
+                & (target.canonical_name == Entity.canonical_name),
             )
             .where(Entity.organization_id == organization_id, Entity.workspace_id == workspace_id)
         ).all()
