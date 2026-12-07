@@ -247,6 +247,9 @@ def test_canonical_name_folds_case_whitespace_and_versions(name: str, expected: 
     from albert.graph_store import canonical_name
 
     assert canonical_name(name) == expected
+
+
+@pytest.mark.parametrize(
     ("text", "expected"),
     [
         ("Can you check the worker logs for the failing job?", True),
