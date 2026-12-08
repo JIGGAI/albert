@@ -36,14 +36,18 @@ def _make_engine() -> Engine:
     settings = get_settings()
     kwargs: dict[str, object] = {"pool_pre_ping": True}
     if settings.database_url.startswith("sqlite"):
-        kwargs["connect_args"] = {"check_same_thread": False}
+        # The API's threadpool and the worker share one file. `timeout` is how
+        # long a connection waits for another writer before "database is locked".
+        kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
     engine = create_engine(settings.database_url, **kwargs)
     if settings.database_url.startswith("sqlite"):
 
         @event.listens_for(engine, "connect")
-        def _sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:  # type: ignore[no-untyped-def]
+        def _sqlite_pragmas(dbapi_connection, _connection_record) -> None:  # type: ignore[no-untyped-def]
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            # Readers never wait on the writer, nor it on them (no-op in memory).
+            cursor.execute("PRAGMA journal_mode=WAL")
             cursor.close()
 
     return engine

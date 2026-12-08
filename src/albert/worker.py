@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from albert.capture_promotion import promote_capture_checkpoint
@@ -207,14 +208,19 @@ def run() -> None:
     last_housekeeping = 0.0
     logger.info("Albert worker started", extra={"worker_id": worker_id})
     while not _stop:
-        with SessionLocal() as session:
-            if time.monotonic() - last_housekeeping > get_settings().housekeeping_seconds:
-                housekeeping(session)
-                last_housekeeping = time.monotonic()
-            job = claim_job(session, worker_id)
-            if job is not None:
-                process_job(session, job)
-                continue
+        try:
+            with SessionLocal() as session:
+                if time.monotonic() - last_housekeeping > get_settings().housekeeping_seconds:
+                    housekeeping(session)
+                    last_housekeeping = time.monotonic()
+                job = claim_job(session, worker_id)
+                if job is not None:
+                    process_job(session, job)
+                    continue
+        except OperationalError:
+            # The database was busy or briefly away (a SQLite lock, a PostgreSQL
+            # restart). The job stays pending; the next pass claims it.
+            logger.warning("database unavailable; retrying", exc_info=True)
         time.sleep(get_settings().worker_poll_seconds)
     get_trace_writer().stop()
     logger.info("Albert worker stopped")
