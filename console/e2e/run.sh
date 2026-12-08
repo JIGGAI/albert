@@ -28,7 +28,7 @@ cd console
 NODE_ENV=development npx next dev -p "$ALBERT_E2E_CONSOLE_PORT" &
 console=$!
 cd "$root"
-trap 'kill $api $worker $console 2>/dev/null || true; wait $api $worker $console 2>/dev/null || true; rm -f "$db.sqlite3"' EXIT INT TERM
+trap 'kill $api $worker $console 2>/dev/null || true; wait $api $worker $console 2>/dev/null || true; rm -f "$db.sqlite3" "$db.sqlite3-wal" "$db.sqlite3-shm"' EXIT INT TERM
 for _ in $(seq 1 40); do
   if curl -fs "$ALBERT_API_URL/v1/health/ready" >/dev/null 2>&1; then break; fi
   sleep 0.25
