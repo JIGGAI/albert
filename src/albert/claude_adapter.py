@@ -117,6 +117,8 @@ class ClaudeAdapter:
             "client": "claude-code",
             "agent": str(event.get("agent_type", "main"))[:200],
             "project": str(vcs.get("project", "unknown"))[:300],
+            # The server refuses a branch without the VCS it belongs to (422).
+            "vcs": vcs.get("vcs"),
             "branch": str(vcs.get("branch") or vcs.get("ref") or "")[:300] or None,
             "run": str(event.get("prompt_id", ""))[:300] or None,
             "event": hook[:300],
