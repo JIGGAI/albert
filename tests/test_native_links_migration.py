@@ -31,7 +31,8 @@ def _columns(database: Path) -> set[str]:
 def test_native_links_migration_round_trip(tmp_path: Path) -> None:
     project_root = Path(__file__).resolve().parents[1]
     database = tmp_path / "native-links-migration.sqlite3"
-    _alembic(project_root, database, "upgrade", "0021")
+    # `check` compares the models with the schema, so it only holds at head.
+    _alembic(project_root, database, "upgrade", "head")
     _alembic(project_root, database, "check")
     assert "adapter_family" in _columns(database)
     _alembic(project_root, database, "downgrade", "0020")

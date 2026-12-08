@@ -211,6 +211,45 @@ def test_default_profile_buckets_are_classifier_types() -> None:
 
 
 @pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("person", "person"),
+        ("Database", "database"),
+        ("application", "system"),
+        ("API", "service"),
+        ("repo", "repository"),
+        ("widget", "concept"),
+        (None, "concept"),
+    ],
+)
+def test_entity_types_are_a_closed_vocabulary(raw: object, expected: str) -> None:
+    assert classifier.entity_type(raw) == expected
+    assert expected in classifier.ENTITY_TYPES
+
+
+def test_model_prompt_lists_the_entity_types() -> None:
+    for entity_type in classifier.ENTITY_TYPES:
+        assert entity_type in classifier.CLASSIFIER_INSTRUCTION
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("  Albert  Memory ", "albert memory"),
+        ("Albert 0.4.4", "albert"),
+        ("Neo4j v5.26", "neo4j"),
+        ("Python 3", "python 3"),  # a bare major version is part of the name
+        ("0.4.4", "0.4.4"),
+        ("us-east-1", "us-east-1"),
+    ],
+)
+def test_canonical_name_folds_case_whitespace_and_versions(name: str, expected: str) -> None:
+    from albert.graph_store import canonical_name
+
+    assert canonical_name(name) == expected
+
+
+@pytest.mark.parametrize(
     ("text", "expected"),
     [
         ("Can you check the worker logs for the failing job?", True),

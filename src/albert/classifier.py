@@ -227,6 +227,99 @@ MEMORY_TYPES = (
     "request",
 )
 SENSITIVITIES = ("public", "internal", "confidential", "restricted")
+# The closed vocabulary for entity types. A model asked for "one lowercase word"
+# answered system, product, tool and service for the same thing; with a fixed list
+# the graph stays consistent and the console can group by type.
+ENTITY_TYPES = (
+    "person",
+    "agent",
+    "team",
+    "role",
+    "organization",
+    "product",
+    "service",
+    "system",
+    "tool",
+    "database",
+    "project",
+    "feature",
+    "file",
+    "directory",
+    "repository",
+    "document",
+    "record",
+    "process",
+    "location",
+    "workspace",
+    "model",
+    "concept",
+)
+_ENTITY_TYPE_SYNONYMS = {
+    "application": "system",
+    "app": "system",
+    "software": "system",
+    "platform": "system",
+    "server": "system",
+    "component": "system",
+    "library": "tool",
+    "package": "tool",
+    "framework": "tool",
+    "cli": "tool",
+    "script": "tool",
+    "command": "tool",
+    "api": "service",
+    "endpoint": "service",
+    "integration": "service",
+    "bot": "agent",
+    "assistant": "agent",
+    "company": "organization",
+    "vendor": "organization",
+    "customer": "organization",
+    "client": "organization",
+    "employee": "person",
+    "user": "person",
+    "developer": "person",
+    "engineer": "person",
+    "manager": "person",
+    "owner": "person",
+    "lead": "person",
+    "group": "team",
+    "department": "team",
+    "folder": "directory",
+    "repo": "repository",
+    "table": "database",
+    "schema": "database",
+    "db": "database",
+    "doc": "document",
+    "page": "document",
+    "spec": "document",
+    "report": "document",
+    "note": "document",
+    "dataset": "record",
+    "procedure": "process",
+    "workflow": "process",
+    "task": "process",
+    "job": "process",
+    "event": "process",
+    "place": "location",
+    "city": "location",
+    "country": "location",
+    "site": "location",
+    "office": "location",
+    "version": "product",
+    "release": "product",
+    "environment": "workspace",
+}
+
+
+def entity_type(value: object) -> str:
+    """Map a model's entity type onto the vocabulary; unknown words become concept."""
+    label = _label(value)
+    if label in ENTITY_TYPES:
+        return label
+    return _ENTITY_TYPE_SYNONYMS.get(label, "concept")
+
+
 MAX_ENTITIES = 40
 MAX_RELATIONSHIPS = 60
 
@@ -265,7 +358,7 @@ def _parse_model_classification(payload: dict) -> Classification:
                 name.casefold(),
                 ExtractedEntity(
                     name=name,
-                    entity_type=(_label(raw.get("entity_type")) or "concept")[:100],
+                    entity_type=entity_type(raw.get("entity_type")),
                     description=str(raw.get("description") or "")[:10_000],
                     confidence=_score(raw.get("confidence")),
                 ),
@@ -323,9 +416,11 @@ small knowledge graph from it. Return only a JSON object with these keys:
 - entities: at most 15 objects {{name, entity_type, description, confidence}}. Include
   only specific, named things the memory is about: people, teams, roles, products,
   systems, tools, files, places, organizations, recurring processes. Use the name as
-  written, without articles. entity_type is one lowercase word such as person, team,
-  role, system, tool, file, location, organization, process, product, concept.
-  Skip generic words, dates, numbers and one-off phrases.
+  written, without articles. entity_type is exactly one of {", ".join(ENTITY_TYPES)};
+  choose the same type for the same thing every time ("system" for software that runs,
+  "tool" for something used from the command line or code, "product" for what is sold
+  or released, "concept" only when nothing else fits). Skip generic words, dates,
+  numbers and one-off phrases.
 - relationships: at most 20 objects {{source, relation_type, target, confidence}}.
   source and target must exactly match entity names from your entities list.
   relation_type is a short lowercase snake_case verb phrase such as uses, owns,

@@ -54,7 +54,7 @@ All in PostgreSQL unless a different graph store is configured.
 | `episodes` | Source documents and transcripts as ingested, idempotent per principal |
 | `memories` | The durable memory items: subject, content, type, sensitivity, validity window |
 | `memory_chunks` | Chunk text and its embedding (pgvector, HNSW index) |
-| `entities`, `relationships` | The knowledge graph in the default store: typed entities, typed edges with a validity window and the memory they came from |
+| `entities`, `relationships` | The knowledge graph in the default store: one entity per name in a scope (case, whitespace and a trailing release version folded; the type is an attribute from a closed vocabulary), typed edges with a validity window and the memory they came from |
 | `memory_links` | Derived links between memories: `similar`, `sequence`, `recalled` |
 | `memory_recalls`, `memory_stats` | Which searches returned which memory, and running recall counts |
 | `working_memories`, `resource_locks` | In-progress task state and exclusive leases with fencing tokens |

@@ -8,6 +8,7 @@ may assume the graph lives in SQL tables.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
@@ -17,6 +18,18 @@ from sqlalchemy.orm import Session
 
 from albert.classifier import ExtractedRelationship
 from albert.schemas import RelationshipRead
+
+# A trailing dotted version ("Albert 0.4.4", "Neo4j v5.26") names a release of the
+# same thing; the memory text keeps the version, the entity does not.
+_VERSION_SUFFIX = re.compile(r"\s+v?\d+(?:\.\d+)+$")
+
+
+def canonical_name(value: str) -> str:
+    """The identity of an entity within a scope: whitespace-folded, case-folded,
+    without a trailing version. Every store uses it, so the same name written by
+    any builder lands on one entity."""
+    folded = re.sub(r"\s+", " ", value).strip().casefold()
+    return _VERSION_SUFFIX.sub("", folded) or folded
 
 
 @dataclass(frozen=True)
