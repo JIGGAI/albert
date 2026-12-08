@@ -108,9 +108,11 @@ class OpenClawAdapter:
         return {
             "client": "openclaw",
             "agent": str(event.get("agent_id", "unknown"))[:200],
-            "project": str(event.get("project_ref", ""))[:300] or None,
-            "branch": str(event.get("branch_ref", ""))[:300] or None,
-            "run": str(event.get("run_id", ""))[:300] or None,
+            "project": str(event.get("project_ref") or "")[:300] or None,
+            # A branch is Git state; the server refuses it without the VCS type.
+            "vcs": "git" if event.get("branch_ref") else None,
+            "branch": str(event.get("branch_ref") or "")[:300] or None,
+            "run": str(event.get("run_id") or "")[:300] or None,
             "event": hook[:300],
             "source_session": OpenClawAdapter._session(event),
             "adapter_version": ADAPTER_VERSION,
