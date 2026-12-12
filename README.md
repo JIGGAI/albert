@@ -6,7 +6,7 @@
 ![Version](https://img.shields.io/badge/version-0.4.8-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17%20%2B%20pgvector-4169E1?logo=postgresql&logoColor=white)
-![MCP](https://img.shields.io/badge/MCP-22%20tools-5A45FF)
+![MCP](https://img.shields.io/badge/MCP-25%20tools-5A45FF)
 ![Hooks](https://img.shields.io/badge/hooks-Claude%20Code%20%7C%20Codex%20%7C%20Cursor%20%7C%20OpenClaw-D97757)
 ![Graph stores](https://img.shields.io/badge/graph-PostgreSQL%20%7C%20FalkorDB%20%7C%20Neo4j-008CC1)
 
@@ -51,7 +51,7 @@ flowchart LR
         A["memory_remember · memory_ingest<br/>or automatic capture"]
     end
     subgraph S2["2 · Index (worker)"]
-        B[classify] --> C[chunk] --> D[embed] --> E[write_edges] --> F[link]
+        C[chunk] --> D[embed] --> B[classify] --> E[write_edges] --> F[link]
     end
     subgraph S3["3 · Recall"]
         G[auth] --> H[resolve_scope]
@@ -97,13 +97,16 @@ keep going") are skipped, identical content is deduplicated, and a
 
 ### 2. Index
 
-The worker picks the job up and runs five steps:
+The worker picks the job up and runs five steps. Vectors come first because
+they need nothing from the classifier: they are committed before any model
+call, so semantic search can find the memory while it is still being
+classified.
 
 | Step | What happens |
 |---|---|
-| `classify` | Labels the memory (fact, decision, procedure, warning and eight more) and its sensitivity, and extracts entities and relationships. A regex extractor by default; an LLM when you configure one. |
 | `chunk` | Splits long text on paragraph boundaries so each piece gets its own embedding. |
 | `embed` | Turns every chunk into a vector, stored in PostgreSQL with pgvector. |
+| `classify` | Labels the memory (fact, decision, procedure, warning and twelve more) and its sensitivity, and extracts entities and relationships. A regex extractor by default; an LLM when you configure one. |
 | `write_edges` | Writes the extracted entities and relationships to the knowledge graph, and ends the validity of edges an edit made stale. |
 | `link` | Connects the memory to its nearest neighbours (`similar`) and to the previous dated entry from the same folder (`sequence`). |
 
@@ -264,7 +267,7 @@ flowchart TB
         C2["Apps and scripts over REST"]
         C3["Operators in a browser"]
     end
-    MCP["MCP gateway :8081<br/>22 tools, forwards the caller's key"]
+    MCP["MCP gateway :8081<br/>25 tools, forwards the caller's key"]
     API["REST API :8080<br/>FastAPI · auth · scopes · safety · audit"]
     CON["Console :8082<br/>Next.js · operator UI"]
     W["Worker<br/>indexing · capture promotion · graph_forget · housekeeping"]
@@ -297,7 +300,7 @@ Where things live in the repository:
 ```text
 src/albert/
   api.py              REST endpoints
-  mcp_server.py       the 22 MCP tools
+  mcp_server.py       the 25 MCP tools
   services.py         storing, editing, forgetting, indexing
   memory_safety.py    injection scan, source trust, confidence ceilings
   classifier.py       regex and LLM classification and extraction
@@ -467,7 +470,7 @@ claude mcp add --transport http --scope user albert http://127.0.0.1:8081/mcp
 
 ## What agents can do
 
-The 22 MCP tools, each with a REST equivalent:
+The 25 MCP tools, each with a REST equivalent:
 
 | Group | Tools |
 |---|---|
@@ -475,6 +478,7 @@ The 22 MCP tools, each with a REST equivalent:
 | Recall | `memory_search`, `memory_assemble_context`, `memory_get`, `memory_get_episode` |
 | Forget | `memory_forget`, `memory_forget_episode` |
 | Knowledge graph | `memory_query_graph`, `memory_get_subgraph`, `memory_add_relationship` |
+| Standing profile | `memory_profile_read`, `memory_profile_rebuild`, `memory_profile_status` |
 | Work in progress | `working_memory_start`, `working_memory_update`, `working_memory_get`, `working_memory_complete`, `working_memory_fail` |
 | Coordination | `memory_lock_acquire`, `memory_lock_renew`, `memory_lock_release` |
 | Portability | `memory_export`, `memory_import` |

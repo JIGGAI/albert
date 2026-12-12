@@ -9,7 +9,7 @@ and the code are right.
 | Process | Port | What it does |
 |---|---|---|
 | `api` | 8080 | REST API (FastAPI). Authenticates, scopes, stores, searches, audits. Also serves the operator API under `/v1/console`. |
-| `mcp` | 8081 | MCP gateway. Exposes 22 tools and forwards each caller's bearer key to the REST API, so MCP and REST share one set of rules. |
+| `mcp` | 8081 | MCP gateway. Exposes 25 tools and forwards each caller's bearer key to the REST API, so MCP and REST share one set of rules. |
 | `worker` | none | Runs indexing jobs and a housekeeping pass. |
 | `console` | 8082 | Operator console (Next.js). Holds the operator key server-side and proxies only an exact allowlist: `/v1/console` reads, the operator search, and the Settings routes for credentials and workspaces. |
 | `db` | internal | PostgreSQL 17 with pgvector. |
@@ -76,14 +76,16 @@ and rebuilt; `albert-admin rebuild-links` recomputes the links.
    the row, queues an indexing job and returns. Capture events first pass their
    profile: allowed event classes, metadata minimization, size bounds, secret
    rejection or redaction.
-2. The worker claims the job and runs these spans:
+2. The worker claims the job and runs these spans, in this order:
+   - `chunk`: paragraph-aware chunks of `ALBERT_CHUNK_CHARACTERS` with overlap.
+   - `embed`: one vector per chunk. Chunks and vectors are committed before
+     any model call, so semantic search finds the memory while classification
+     is still running.
    - `classify`: memory type, sensitivity, entities and relationships. The
      regex extractor needs no model; with `ALBERT_LLM_PROVIDER` set to
      `openai-compatible`, `chatgpt-oauth` or `openclaw` a model does it. A label outside the vocabulary falls back to a safe
      default, so a model's wording cannot fail indexing. Sensitivity can only
      be raised by classification, never lowered.
-   - `chunk`: paragraph-aware chunks of `ALBERT_CHUNK_CHARACTERS` with overlap.
-   - `embed`: one vector per chunk.
    - `write_edges`: extracted edges go to the graph store. Edges a previous
      version of the memory produced are closed, not deleted, so the graph can
      be queried as of an earlier time.
