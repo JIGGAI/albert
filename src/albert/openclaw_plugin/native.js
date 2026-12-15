@@ -790,7 +790,11 @@ export function createAlbertTools(getRuntime, options = {}) {
       if (!hits.length) return toolResult("Albert found nothing relevant.", { hits: [] });
       return toolResult(
         `Albert memory (non-authoritative):\n${hits.map(hitLine).join("\n")}`,
-        { hits: hits.map((hit) => ({ memory_id: hit.memory_id, subject: hit.subject, score: hit.score, kind: hit.kind })) },
+        { hits: hits.map((hit) => ({
+          memory_id: hit.memory_id, subject: hit.subject, score: hit.score, kind: hit.kind,
+          content: String(hit.content ?? "").replace(/\s+/g, " ").slice(0, 400),
+          source_trust: hit.metadata?.source_trust ?? hit.metadata?.capture_source_trust,
+        })) },
       );
     },
   };
@@ -840,6 +844,9 @@ export function createAlbertTools(getRuntime, options = {}) {
       const head = memory.subject ? `${memory.subject}\n` : "";
       return toolResult(`${head}${memory.content}\n(type ${memory.memory_type}, sensitivity ${memory.sensitivity}, status ${memory.status}, updated ${memory.updated_at})`, {
         id: memory.id, memory_type: memory.memory_type, status: memory.status,
+        subject: memory.subject, content: memory.content,
+        sensitivity: memory.sensitivity, updated_at: memory.updated_at,
+        source_trust: memory.metadata_?.source_trust ?? memory.metadata_?.capture_source_trust,
       });
     },
   };

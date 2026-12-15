@@ -361,6 +361,8 @@ test("agent tools search, remember and read through the native client", async ()
   assert.match(found.content[0].text, /About: what about the MT-07\?/);
   assert.match(found.content[0].text, /\[verified\]/);
   assert.equal(found.details.hits.length, 2);
+  assert.equal(found.details.hits[0].content, "About: what about the MT-07?");
+  assert.equal(found.details.hits[0].source_trust, "verified");
   const stored = await remember.execute("t2", { content: "The MT-07 was sold on 2026-11-20.", subject: "MT-07 sale", memory_type: "decision" });
   assert.match(stored.content[0].text, /Stored in Albert as 22222222/);
   assert.equal(brain.state.stored.at(-1).memory_type, "decision");
@@ -369,6 +371,10 @@ test("agent tools search, remember and read through the native client", async ()
   assert.match(String(refused.message), /credential/);
   const read = await get.execute("t4", { memory_id: "11111111-1111-4111-8111-111111111111" });
   assert.match(read.content[0].text, /line one/);
+  assert.equal(read.details.content, "line one\nline two\nline three");
+  assert.equal(read.details.subject, "MT-07");
+  assert.equal(read.details.sensitivity, "internal");
+  assert.equal(read.details.updated_at, "2026-11-21T00:00:00Z");
   const missing = await get.execute("t5", { memory_id: "00000000-0000-4000-8000-000000000000" });
   assert.equal(missing.details.found, false);
   const noRuntime = await createAlbertTools(() => null)[0].execute("t6", { query: "x" });
