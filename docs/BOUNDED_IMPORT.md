@@ -57,9 +57,14 @@ adapter and its mappings require independent review even when private; moving
 code outside the product is not an exemption from review. Check source freshness
 before execution. Hash/digest validation detects changed supplied input, not
 remote changes to an offline snapshot. Secret screening walks structured metadata
-and provenance and decodes JSON embedded in strings, including quoted credential
-keys. Nonempty credential-named JSON fields and excessively nested inputs are
-held conservatively for private review. Pattern screening supplements manual
+and provenance and decodes JSON objects/arrays embedded in prose or code fences,
+including Unicode-escaped credential keys and nested JSON strings. Failed fragment
+parses do not suppress later candidates. Per record, screening is bounded to depth
+32, 10,000 visited nodes (including keys), 256 fragment candidates, and a cumulative
+1,000,000 UTF-16 code-unit scan/parse budget. Budget exhaustion and nonempty
+credential-named JSON fields fail closed for private review; large benign records
+may therefore be held too. Malformed fragments are not interpreted as JSON, but
+remain subject to pattern screening and candidate scanning. Pattern screening supplements manual
 secret review, not a guarantee that no credential exists.
 
 ## Review gates and runbook

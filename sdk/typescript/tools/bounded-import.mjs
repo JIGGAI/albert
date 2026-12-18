@@ -35,29 +35,88 @@ const validUUID = (x) =>
 const fail = () => {
   throw new Error("Preflight validation failed; inspect private inputs");
 };
-// Screen structured fields directly and decode JSON embedded in strings. This
-// conservative guard supplements, rather than replaces, private operator review.
-export function hasSecret(value, depth = 0) {
-  if (depth > 32) return true; // Fail closed rather than skip nested input.
+// Screen structured fields and JSON containers embedded anywhere in prose/fences.
+// Shared per-record budgets bound repeated decoding, candidate parsing and traversal.
+// Exhaustion is a review hold, never permission to skip the rest of the input.
+// This conservative guard supplements, rather than replaces, private operator review.
+const SECRET_SCAN_DEPTH = 32;
+const SECRET_SCAN_WORK = 1_000_000; // UTF-16 code units scanned/parsed cumulatively.
+const SECRET_SCAN_NODES = 10_000;
+const SECRET_SCAN_CANDIDATES = 256;
+export function hasSecret(value) {
+  const budget = {
+    work: SECRET_SCAN_WORK,
+    nodes: SECRET_SCAN_NODES,
+    candidates: SECRET_SCAN_CANDIDATES,
+  };
+  return screenSecret(value, 0, budget);
+}
+function screenSecret(value, depth, budget) {
+  if (depth > SECRET_SCAN_DEPTH || --budget.nodes < 0) return true;
   if (value && typeof value === "object") {
-    return Object.entries(value).some(
-      ([key, child]) =>
-        (/^(?:password|passwd|api[_ -]?key|secret|token)$/i.test(key) &&
+    for (const key in value) {
+      if (!Object.hasOwn(value, key)) continue;
+      const child = value[key];
+      if ((/^(?:password|passwd|api[_ -]?key|secret|token)$/i.test(key) &&
           child != null && child !== "") ||
-        hasSecret(child, depth + 1),
-    );
-  }
-  if (typeof value !== "string") return false;
-  if (/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\b(?:sk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b|\b(?:password|passwd|api[_ -]?key|secret|token)["']?\s*[:=]\s*\S{8,}/i.test(value))
-    return true;
-  let decoded;
-  try {
-    decoded = JSON.parse(value);
-  } catch {
-    // Plain prose is allowed; the pattern also screens quoted JSON fragments.
+          screenSecret(key, depth + 1, budget) ||
+          screenSecret(child, depth + 1, budget)) return true;
+    }
     return false;
   }
-  return decoded !== value && hasSecret(decoded, depth + 1);
+  if (typeof value !== "string") return false;
+  if ((budget.work -= value.length) < 0) return true;
+  if (/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\b(?:sk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b|\b(?:password|passwd|api[_ -]?key|secret|token)["']?\s*[:=]\s*\S{8,}/i.test(value))
+    return true;
+  // Preserve support for a whole JSON string containing another encoded value.
+  let whole;
+  let parsed = false;
+  if ((budget.work -= value.length) < 0) return true;
+  try {
+    whole = JSON.parse(value);
+    parsed = true;
+  } catch {
+    // Continue with bounded fragment scanning.
+  }
+  if (parsed) return whole !== value && screenSecret(whole, depth + 1, budget);
+  // Inspect every container start, including starts inside malformed wrappers
+  // or quoted prose. Never skip failed candidates.
+  for (let start = 0; start < value.length; start++) {
+    if (value[start] !== "{" && value[start] !== "[") continue;
+    if (--budget.candidates < 0) return true;
+    const stack = [];
+    let quoted = false;
+    let escaped = false;
+    for (let end = start; end < value.length; end++) {
+      if (--budget.work < 0) return true;
+      const char = value[end];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') quoted = false;
+        continue;
+      }
+      if (char === '"') quoted = true;
+      else if (char === "{" || char === "[") {
+        stack.push(char);
+        if (depth + stack.length > SECRET_SCAN_DEPTH) return true;
+      } else if (char === "}" || char === "]") {
+        if (stack.pop() !== (char === "}" ? "{" : "[")) break;
+        if (!stack.length) {
+          const length = end - start + 1;
+          if ((budget.work -= length) < 0) return true;
+          let decoded;
+          try { decoded = JSON.parse(value.slice(start, end + 1)); }
+          catch { break; }
+          if (screenSecret(decoded, depth + 1, budget)) return true;
+          // A successful parse recursively screens all its values and keys.
+          start = end;
+          break;
+        }
+      }
+    }
+  }
+  return false;
 }
 // Adapters produce standard MemoryExport values; this tool never interprets source schemas.
 export function prepare(plan) {

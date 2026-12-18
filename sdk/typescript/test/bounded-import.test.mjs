@@ -546,3 +546,57 @@ test("benign JSON remains accepted; excessive nesting fails closed", () => {
   for (let i = 0; i < 40; i++) nested = { nested };
   assert.equal(hasSecret(nested), true);
 });
+
+const escapedPassword = String.raw`{"pass\u0077ord":"fixture-secret"}`;
+for (const [name, content] of [
+  ["exact prose", "Configuration: " + escapedPassword],
+  ["code fence", "```json\n" + escapedPassword + "\n```"],
+  ["nested prose", 'Configuration: {"nested":[' + escapedPassword + ']} suffix'],
+  ["nested fence", "```json\n" + '[{"nested":' + escapedPassword + '}]' + "\n```"],
+  ["multiple fragments", 'Example: {"ok":true}; Configuration: ' + escapedPassword],
+  ["malformed wrapper", 'Configuration: {invalid ' + escapedPassword],
+  ["mismatched wrapper", 'Configuration: [} ' + escapedPassword],
+  ["quoted braces", 'Configuration: {"note":"} [ \\\"", "nested":' + escapedPassword + '}'],
+  ["JSON encoded fragment", 'Configuration: ' + JSON.stringify({ note: "Example: " + escapedPassword })],
+  ["short escaped credential", "Configuration: " + escapedPassword.replace("fixture-secret", "x")],
+]) {
+  test("embedded escaped JSON rejected: " + name, () => {
+    assert.equal(hasSecret(content), true);
+    const f = fixture();
+    f.s.content = content;
+    f.r.source.content_sha256 = hash(content);
+    assert.throws(() => f.records(), /Preflight/);
+  });
+}
+test("benign prose and fenced JSON remain importable", () => {
+  for (const content of [
+    'Configuration: {"nested":[{"note":"rotate credentials safely"}]} done',
+    "```json\n" + String.raw`{"n\u006fte":"benign","count":42}` + "\n```",
+    'Example: {"note":"brace } and quote \\\" and backslash \\\\"}; [1,2]',
+    'Use [placeholder] and {template} in prose.',
+    'Configuration: {"nested":[{"password": ""}, {"token": null}]}',
+  ]) {
+    assert.equal(hasSecret(content), false, content);
+    const f = fixture();
+    f.s.content = content;
+    f.r.source.content_sha256 = hash(content);
+    assert.equal(f.records().length, 1);
+  }
+});
+test("embedded JSON screening budgets fail closed", () => {
+  for (const content of [
+    "x".repeat(1_000_001),
+    "Example: " + "{} ".repeat(257),
+    "Example: " + "[".repeat(40) + "0" + "]".repeat(40),
+    "Example: " + "[x ".repeat(30) + "x".repeat(40_000),
+    "Example: " + JSON.stringify(Array(10_001).fill(0)),
+  ]) {
+    assert.equal(hasSecret(content), true);
+    const f = fixture();
+    f.s.content = content;
+    f.r.source.content_sha256 = hash(content);
+    assert.throws(() => f.records(), /Preflight/);
+  }
+  assert.equal(hasSecret(["x".repeat(600_000), "x".repeat(600_000)]), true);
+  assert.equal(hasSecret(Array(10_001).fill(0)), true);
+});
