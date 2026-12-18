@@ -568,12 +568,31 @@ for (const [name, content] of [
     assert.throws(() => f.records(), /Preflight/);
   });
 }
+for (const [name, content] of [
+  ["exact review reproduction", 'Configuration: ' + JSON.stringify('{"pass' + String.fromCharCode(92) + 'u0077ord":"fixture-secret"}')],
+  ["encoded fence", "```json\n" + JSON.stringify(escapedPassword) + "\n```"],
+  ["repeated prose encoding", "Configuration: " + JSON.stringify(JSON.stringify(JSON.stringify(escapedPassword))) + " suffix"],
+  ["repeated fenced encoding", "```json\n" + JSON.stringify(JSON.stringify(escapedPassword)) + "\n```"],
+  ["malformed prefix", 'Configuration: {invalid "bad\\q" ' + JSON.stringify(escapedPassword)],
+  ["short masked literal", "password: ***"],
+  ["single character literal", "password: x"],
+]) {
+  test("encoded string and short literal rejected: " + name, () => {
+    assert.equal(hasSecret(content), true);
+    const f = fixture();
+    f.s.content = content;
+    f.r.source.content_sha256 = hash(content);
+    assert.throws(() => f.records(), /Preflight/);
+  });
+}
 test("benign prose and fenced JSON remain importable", () => {
   for (const content of [
     'Configuration: {"nested":[{"note":"rotate credentials safely"}]} done',
     "```json\n" + String.raw`{"n\u006fte":"benign","count":42}` + "\n```",
     'Example: {"note":"brace } and quote \\\" and backslash \\\\"}; [1,2]',
     'Use [placeholder] and {template} in prose.',
+    'Configuration: ' + JSON.stringify(JSON.stringify({ note: 'quote " and slash \\ and braces {}' })),
+    'Prose "ordinary quoted text" and "another string".',
     'Configuration: {"nested":[{"password": ""}, {"token": null}]}',
   ]) {
     assert.equal(hasSecret(content), false, content);
@@ -587,6 +606,8 @@ test("embedded JSON screening budgets fail closed", () => {
   for (const content of [
     "x".repeat(1_000_001),
     "Example: " + "{} ".repeat(257),
+    "Example: " + '"benign" '.repeat(257),
+    "Example: " + '"unterminated\\q '.repeat(257),
     "Example: " + "[".repeat(40) + "0" + "]".repeat(40),
     "Example: " + "[x ".repeat(30) + "x".repeat(40_000),
     "Example: " + JSON.stringify(Array(10_001).fill(0)),

@@ -35,7 +35,7 @@ const validUUID = (x) =>
 const fail = () => {
   throw new Error("Preflight validation failed; inspect private inputs");
 };
-// Screen structured fields and JSON containers embedded anywhere in prose/fences.
+// Screen structured fields and JSON containers/strings embedded in prose/fences.
 // Shared per-record budgets bound repeated decoding, candidate parsing and traversal.
 // Exhaustion is a review hold, never permission to skip the rest of the input.
 // This conservative guard supplements, rather than replaces, private operator review.
@@ -68,6 +68,10 @@ function screenSecret(value, depth, budget) {
   if ((budget.work -= value.length) < 0) return true;
   if (/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\b(?:sk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b|\b(?:password|passwd|api[_ -]?key|secret|token)["']?\s*[:=]\s*\S{8,}/i.test(value))
     return true;
+  // Short literal assignments are sensitive too; JSON quotes/null are handled
+  // structurally below so empty or absent structured values remain importable.
+  if (/\b(?:password|passwd|api[_ -]?key|secret|token)["']?\s*[:=]\s*(?!\s|null\b)[^\s"'{}\[\],]/i.test(value))
+    return true;
   // Preserve support for a whole JSON string containing another encoded value.
   let whole;
   let parsed = false;
@@ -82,8 +86,29 @@ function screenSecret(value, depth, budget) {
   // Inspect every container start, including starts inside malformed wrappers
   // or quoted prose. Never skip failed candidates.
   for (let start = 0; start < value.length; start++) {
-    if (value[start] !== "{" && value[start] !== "[") continue;
+    if (value[start] !== "{" && value[start] !== "[" && value[start] !== '"') continue;
     if (--budget.candidates < 0) return true;
+    if (value[start] === '"') {
+      let escaped = false;
+      for (let end = start + 1; end < value.length; end++) {
+        if (--budget.work < 0) return true;
+        const char = value[end];
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') {
+          if ((budget.work -= end - start + 1) < 0) return true;
+          let decoded;
+          try { decoded = JSON.parse(value.slice(start, end + 1)); }
+          catch { break; }
+          if (screenSecret(decoded, depth + 1, budget)) return true;
+          // A quote may be the end of malformed prose AND a later valid start.
+          // Keep overlapping candidates; shared budgets bound the extra work.
+          break;
+        }
+      }
+      // Invalid/unterminated candidates never hide later fragment starts.
+      continue;
+    }
     const stack = [];
     let quoted = false;
     let escaped = false;
