@@ -40,163 +40,111 @@ export function hasSecret(text) {
     text,
   );
 }
-export function prepare(manifest, sources) {
+// Adapters produce standard MemoryExport values; this tool never interprets source schemas.
+export function prepare(plan) {
   if (
-    !Array.isArray(manifest.records) ||
-    !Array.isArray(sources) ||
-    manifest.active_clear !== manifest.records.length ||
-    manifest.source_active_qualified !==
-      manifest.active_clear + manifest.active_secret_holds
+    !plan ||
+    !Array.isArray(plan.records) ||
+    !Array.isArray(plan.approved_routes) ||
+    typeof plan.target_organization !== "string" ||
+    !plan.target_organization ||
+    !Number.isSafeInteger(plan.total) ||
+    !Number.isSafeInteger(plan.held) ||
+    plan.held < 0 ||
+    plan.total !== plan.held + plan.records.length
   )
     fail();
-  if (
-    ["source_active_qualified", "active_clear", "active_secret_holds"].some(
-      (k) => !Number.isSafeInteger(manifest[k]) || manifest[k] < 0,
-    )
-  )
-    fail();
-  if (!manifest.organization_name || !Array.isArray(manifest.approved_routes))
-    fail();
-  const source = new Map(sources.map((x) => [x.id, x]));
-  if (source.size !== sources.length) fail();
   const seen = new Set();
-  return manifest.records.map((row) => {
-    const s = source.get(row.id);
+  return plan.records.map((record) => {
+    const { source, memory, binding, workspace_name, existing_ids } = record;
     if (
-      !s ||
-      seen.has(row.id) ||
-      !Number.isSafeInteger(row.id) ||
-      row.id < 1 ||
-      row.archived !== 0 ||
-      s.archived !== 0 ||
-      row.secret_review_hold !== false ||
-      !Number.isSafeInteger(row.mapped_account_id) ||
-      row.mapped_account_id < 1 ||
-      !validUUID(row.destination_proposal) ||
-      !row.mapping_evidence ||
-      row.mapping_evidence.startsWith("hold") ||
-      row.source_status !== "active"
+      !source ||
+      !memory ||
+      source.status !== "active" ||
+      record.review_hold !== false ||
+      ![
+        source.namespace,
+        source.key,
+        source.version,
+        binding,
+        workspace_name,
+      ].every(
+        (x) => typeof x === "string" && x.length > 0 && x.length <= 300,
+      ) ||
+      !validUUID(memory.workspace_ref) ||
+      !Array.isArray(existing_ids) ||
+      !existing_ids.every(validUUID) ||
+      !source.provenance ||
+      typeof source.provenance !== "object" ||
+      Array.isArray(source.provenance)
     )
       fail();
+    const identity = JSON.stringify([source.namespace, source.key]);
+    if (seen.has(identity)) fail();
+    seen.add(identity);
     if (
-      !manifest.approved_routes.some(
-        (x) =>
-          x.account_id === row.mapped_account_id &&
-          x.workspace_id === row.destination_proposal &&
-          x.workspace_name === row.destination_workspace_name &&
-          x.project_ref === row.proposed_project_ref,
+      !plan.approved_routes.some(
+        (route) =>
+          route.binding === binding &&
+          route.workspace_id === memory.workspace_ref &&
+          route.workspace_name === workspace_name,
       )
     )
       fail();
-    seen.add(row.id);
     if (
-      typeof s.content !== "string" ||
-      !s.content.trim() ||
-      typeof s.subject !== "string" ||
-      s.subject !== row.subject ||
-      hash(s.content) !== row.content_sha256 ||
-      s.created_at !== row.created_at ||
-      s.updated_at !== row.updated_at
-    )
-      fail();
-    for (const key of ["created_at", "updated_at"])
-      if (!Number.isFinite(Date.parse(s[key]))) fail();
-    if (
-      !Number.isSafeInteger(row.account_id) ||
-      !Number.isSafeInteger(row.agent_login_id) ||
-      !row.proposed_project_ref ||
-      !["procedure", "lesson", "context", "warning"].includes(row.memory_type)
-    )
-      fail();
-    if (
-      [
-        "scope",
-        "scope_ref",
-        "source_action",
-        "source_task_id",
-        "supersedes_id",
-        "confidence",
-        "expires_at",
-      ].some((k) => !Object.hasOwn(s, k) || !Object.hasOwn(row, k))
-    )
-      fail();
-    if (
-      [
-        "account_id",
-        "agent_login_id",
-        "scope",
-        "scope_ref",
-        "source_action",
-        "source_task_id",
-        "supersedes_id",
-        "confidence",
-        "expires_at",
-      ].some((k) => s[k] !== row[k])
-    )
-      fail();
-    if (
-      hasSecret(JSON.stringify({ s, row })) ||
-      s.memory_type !== row.memory_type ||
-      !Number.isFinite(Number(row.confidence)) ||
-      Number(row.confidence) < 0 ||
-      Number(row.confidence) > 1 ||
-      row.expires_at != null
-    )
-      fail();
-    if (
-      !Array.isArray(row.existing_full_copy_target_ids) ||
-      !row.existing_full_copy_target_ids.every(validUUID) ||
-      !row.destination_workspace_name
+      typeof memory.subject !== "string" ||
+      typeof memory.content !== "string" ||
+      !memory.content.trim() ||
+      hash(memory.content) !== source.content_sha256 ||
+      typeof memory.memory_type !== "string" ||
+      !memory.memory_type ||
+      memory.memory_type.length > 64 ||
+      !["public", "internal", "confidential", "restricted"].includes(
+        memory.sensitivity,
+      ) ||
+      typeof memory.confidence !== "number" ||
+      memory.confidence < 0 ||
+      memory.confidence > 1 ||
+      !Number.isFinite(memory.confidence) ||
+      typeof memory.valid_from !== "string" ||
+      !Number.isFinite(Date.parse(memory.valid_from)) ||
+      memory.valid_until != null ||
+      (memory.metadata != null &&
+        (typeof memory.metadata !== "object" ||
+          Array.isArray(memory.metadata))) ||
+      hasSecret(JSON.stringify(record))
     )
       fail();
     const provenance = {
-      source_system: "tenhost",
-      source_table: "agent_memory",
-      source_id: row.id,
-      source_account_id: row.account_id,
-      customer_account_id: row.mapped_account_id,
-      source_author_id: row.agent_login_id,
-      source_created_at: s.created_at,
-      source_updated_at: s.updated_at,
-      source_status: "active",
-      content_sha256: hash(s.content),
-      source_scope: row.scope,
-      source_scope_ref: row.scope_ref,
-      source_action: row.source_action,
-      source_task_id: row.source_task_id,
-      supersedes_id: row.supersedes_id,
-      source_memory_type: row.memory_type,
-      source_confidence: row.confidence,
-      source_expires_at: row.expires_at ?? null,
+      ...source,
+      original_metadata: memory.metadata ?? {},
+      original_confidence: memory.confidence,
     };
-    const version = hash(
-      JSON.stringify({
-        subject: s.subject,
-        content: s.content,
-        provenance,
-        workspace: row.destination_proposal,
-        project: row.proposed_project_ref,
-      }),
-    );
+    const fingerprint = hash(JSON.stringify({ memory, source, binding }));
     return {
-      organization_name: manifest.organization_name,
-      source_id: row.id,
-      workspace_id: row.destination_proposal,
-      workspace_name: row.destination_workspace_name,
-      existing_ids: row.existing_full_copy_target_ids ?? [],
+      organization_name: plan.target_organization,
+      source_namespace: source.namespace,
+      source_key: source.key,
+      workspace_id: memory.workspace_ref,
+      workspace_name,
+      existing_ids,
       item: {
-        ref: uuid("tenhost:agent_memory:" + row.id + ":" + version),
-        workspace_ref: row.destination_proposal,
-        project_ref: row.proposed_project_ref,
-        subject: s.subject,
-        content: s.content,
-        memory_type: row.memory_type,
-        sensitivity: "confidential",
-        confidence: Math.min(Number(row.confidence ?? 0.45), 0.45),
-        valid_from: s.created_at,
+        ...memory,
+        project_ref: memory.project_ref ?? null,
+        task_ref: memory.task_ref ?? null,
+        run_ref: memory.run_ref ?? null,
+        ref: uuid(
+          JSON.stringify([
+            source.namespace,
+            source.key,
+            source.version,
+            fingerprint,
+          ]),
+        ),
+        confidence: Math.min(memory.confidence, 0.45),
         metadata: {
           capture_source_trust: "untrusted",
-          tenhost: { ...provenance, version_hash: version },
+          source_capture: provenance,
         },
       },
     };
@@ -226,7 +174,12 @@ function equivalent(memory, record) {
     memory.subject === record.item.subject &&
     (memory.workspace_id ?? memory.workspace_ref) === record.workspace_id &&
     memory.project_ref === record.item.project_ref &&
-    isDeepStrictEqual(metadata?.tenhost, record.item.metadata.tenhost) &&
+    (memory.task_ref ?? null) === record.item.task_ref &&
+    (memory.run_ref ?? null) === record.item.run_ref &&
+    isDeepStrictEqual(
+      metadata?.source_capture,
+      record.item.metadata.source_capture,
+    ) &&
     memory.memory_type === record.item.memory_type &&
     Date.parse(memory.valid_from) === Date.parse(record.item.valid_from) &&
     memory.valid_until == null &&
@@ -297,7 +250,7 @@ export async function run(
       continue;
     }
     if (processed >= limit) break;
-    const bundle = await client.portability.export(record.workspace_id);
+    const bundle = await client.portability.export();
     if (
       !Array.isArray(bundle.memories) ||
       bundle.organization_name !== record.organization_name
@@ -312,7 +265,7 @@ export async function run(
     }
     const matches = bundle.memories.filter(
       (x) =>
-        x.metadata?.imported_from?.organization === "tenhost-active-v1" &&
+        x.metadata?.imported_from?.organization === record.source_namespace &&
         x.metadata?.imported_from?.memory_ref === ref,
     );
     if (matches.length > 1) fail();
@@ -358,7 +311,9 @@ export async function run(
     // A changed source version must not create parallel current directives automatically.
     if (
       bundle.memories.some(
-        (x) => x.metadata?.tenhost?.source_id === record.source_id,
+        (x) =>
+          x.metadata?.source_capture?.namespace === record.source_namespace &&
+          x.metadata?.source_capture?.key === record.source_key,
       )
     )
       throw new Error(
@@ -370,7 +325,7 @@ export async function run(
       {
         format_version: "albert-export-v1",
         exported_at: new Date().toISOString(),
-        organization_name: "tenhost-active-v1",
+        organization_name: record.source_namespace,
         workspaces: [{ ref: record.workspace_id, name: record.workspace_name }],
         memories: [record.item],
         relationships: [],
@@ -383,11 +338,11 @@ export async function run(
       result.workspaces_created !== 0
     )
       throw new Error("Unexpected import result; reconcile before continuing");
-    const after = await client.portability.export(record.workspace_id);
+    const after = await client.portability.export();
     if (after.organization_name !== record.organization_name) fail();
     const found = after.memories.filter(
       (x) =>
-        x.metadata?.imported_from?.organization === "tenhost-active-v1" &&
+        x.metadata?.imported_from?.organization === record.source_namespace &&
         x.metadata?.imported_from?.memory_ref === ref,
     );
     if (found.length !== 1)
@@ -432,8 +387,7 @@ async function main() {
   const args = process.argv.slice(2);
   const option = (k) => args[args.indexOf(k) + 1];
   const allowed = new Set([
-    "--manifest",
-    "--sources",
+    "--plan",
     "--checkpoint",
     "--limit",
     "--apply",
@@ -442,17 +396,12 @@ async function main() {
   ]);
   for (let i = 0; i < args.length; i++) {
     if (!allowed.has(args[i])) fail();
-    if (
-      ["--manifest", "--sources", "--checkpoint", "--limit"].includes(args[i])
-    ) {
+    if (["--plan", "--checkpoint", "--limit"].includes(args[i])) {
       if (!args[++i] || args[i].startsWith("--")) fail();
     }
   }
-  if (!args.includes("--manifest") || !args.includes("--sources")) fail();
-  const records = prepare(
-    JSON.parse(readFileSync(option("--manifest"))),
-    JSON.parse(readFileSync(option("--sources"))),
-  );
+  if (!args.includes("--plan")) fail();
+  const records = prepare(JSON.parse(readFileSync(option("--plan"))));
   if (!args.includes("--apply")) {
     console.log(
       JSON.stringify({

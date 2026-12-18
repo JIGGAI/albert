@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, statSync, writeFileSync, symlinkSync } from "node:fs";
+import {
+  mkdtempSync,
+  statSync,
+  writeFileSync,
+  symlinkSync,
+  chmodSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -10,55 +16,54 @@ import {
   hasSecret,
   guardedFetch,
   protectedJSON,
-} from "../tools/tenhost-import.mjs";
+} from "../tools/bounded-import.mjs";
 const workspace = "11111111-1111-4111-a111-111111111111";
 function fixture() {
   const s = {
-    id: 1,
-    subject: "Synthetic procedure",
+    subject: "Synthetic laboratory finding",
     content: "Keep full text.\nSecond line — Unicode.",
-    archived: 0,
-    created_at: "2026-01-01T00:00:00Z",
-    updated_at: "2026-02-01T00:00:00Z",
-    memory_type: "procedure",
-    account_id: 2,
-    agent_login_id: 3,
-    scope: "domain",
-    scope_ref: "example.test",
-    source_action: "synthetic",
-    source_task_id: null,
-    supersedes_id: null,
-    confidence: "0.90",
-    expires_at: null,
+    workspace_ref: workspace,
+    project_ref: "lab:experiment",
+    memory_type: "observation",
+    sensitivity: "restricted",
+    confidence: 0.9,
+    valid_from: "2026-01-01T00:00:00Z",
+    valid_until: null,
+    metadata: { format: "synthetic" },
   };
   const r = {
-    ...s,
-    source_status: "active",
-    secret_review_hold: false,
-    mapped_account_id: 2,
-    destination_proposal: workspace,
-    destination_workspace_name: "synthetic",
-    mapping_evidence: "authoritative_domain_account",
-    proposed_project_ref: "site:example.test",
-    existing_full_copy_target_ids: [],
-    content_sha256: hash(s.content),
+    source: {
+      namespace: "urn:lab-notebook",
+      key: "experiment/A-7",
+      version: "revision-z",
+      status: "active",
+      content_sha256: hash(s.content),
+      provenance: {
+        researcher: "synthetic-author",
+        collected: "2026-01-01",
+        instrument: "synthetic",
+      },
+    },
+    memory: s,
+    binding: "lab/team-blue",
+    workspace_name: "synthetic",
+    review_hold: false,
+    existing_ids: [],
   };
   const m = {
-    organization_name: "synthetic",
-    active_clear: 1,
-    active_secret_holds: 0,
-    source_active_qualified: 1,
+    target_organization: "synthetic",
+    total: 1,
+    held: 0,
     records: [r],
     approved_routes: [
       {
-        account_id: 2,
+        binding: r.binding,
         workspace_id: workspace,
         workspace_name: "synthetic",
-        project_ref: r.proposed_project_ref,
       },
     ],
   };
-  return { s, r, m, records: () => prepare(m, [s]) };
+  return { s, r, m, records: () => prepare(m) };
 }
 function server({ uncertain = false, denied = false } = {}) {
   const data = [];
@@ -104,39 +109,39 @@ function server({ uncertain = false, denied = false } = {}) {
   };
   return { client, data, calls: () => calls };
 }
-test("full text, type, original provenance and active validity survive conversion", () => {
+test("full text, arbitrary type, opaque provenance and active validity survive conversion", () => {
   const f = fixture(),
     r = f.records()[0];
   assert.equal(r.item.content, f.s.content);
-  assert.equal(r.item.memory_type, "procedure");
-  assert.equal(r.item.valid_from, f.s.created_at);
+  assert.equal(r.item.memory_type, "observation");
+  assert.equal(r.item.valid_from, f.s.valid_from);
   assert.equal(r.item.metadata.capture_source_trust, "untrusted");
-  assert.equal(r.item.metadata.tenhost.source_status, "active");
-  assert.equal(r.item.metadata.tenhost.source_confidence, "0.90");
+  assert.deepEqual(
+    r.item.metadata.source_capture.provenance,
+    f.r.source.provenance,
+  );
+  assert.equal(r.item.sensitivity, "restricted");
   assert.deepEqual(f.records(), f.records());
 });
 for (const [name, mutate] of Object.entries({
-  archive: (f) => (f.r.archived = 1),
-  held: (f) => (f.r.secret_review_hold = true),
-  unmapped: (f) => (f.r.mapped_account_id = null),
+  archive: (f) => (f.r.source.status = "archived"),
+  held: (f) => (f.r.review_hold = true),
+  unmapped: (f) => (f.r.binding = "unknown"),
   workspace: (f) =>
-    (f.r.destination_proposal = "33333333-3333-4333-a333-333333333333"),
-  counts: (f) => (f.m.active_clear = 2),
-  hash: (f) => (f.r.content_sha256 = "bad"),
-  stale: (f) => (f.s.updated_at = "2026-03-01T00:00:00Z"),
-  author: (f) => (f.s.agent_login_id = 9),
-  type: (f) => delete f.r.memory_type,
-  expiry: (f) => {
-    f.s.expires_at = f.r.expires_at = "2027-01-01";
-  },
+    (f.s.workspace_ref = "33333333-3333-4333-a333-333333333333"),
+  counts: (f) => (f.m.total = 2),
+  hash: (f) => (f.r.source.content_sha256 = "bad"),
+  stale: (f) => (f.s.content = "changed"),
+  provenance: (f) => delete f.r.source.provenance,
+  type: (f) => delete f.s.memory_type,
+  expiry: (f) => (f.s.valid_until = "2027-01-01"),
   secret: (f) => {
     f.s.content = "password: synthetic-long-secret";
-    f.r.content_sha256 = hash(f.s.content);
+    f.r.source.content_sha256 = hash(f.s.content);
   },
   duplicate: (f) => {
     f.m.records.push(f.r);
-    f.m.active_clear = 2;
-    f.m.source_active_qualified = 2;
+    f.m.total = 2;
   },
 }))
   test("fail closed: " + name, () => {
@@ -190,7 +195,13 @@ test("changed source version stops without overwriting curated record", async ()
   const s = server();
   s.data.push({
     id: "other",
-    metadata_: { tenhost: { source_id: 1, version_hash: "old" } },
+    metadata_: {
+      source_capture: {
+        namespace: "urn:lab-notebook",
+        key: "experiment/A-7",
+        version: "old",
+      },
+    },
   });
   await assert.rejects(
     run(fixture().records(), s.client, {}, () => {}),
@@ -201,9 +212,9 @@ test("changed source version stops without overwriting curated record", async ()
 test("existing curated copy excluded from rollback", async () => {
   const f = fixture(),
     s = server();
-  f.r.existing_full_copy_target_ids = ["22222222-2222-4222-a222-222222222222"];
+  f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
   s.data.push({
-    id: f.r.existing_full_copy_target_ids[0],
+    id: f.r.existing_ids[0],
     content: f.s.content,
     workspace_id: workspace,
     status: "active",
@@ -217,9 +228,9 @@ test("existing curated copy excluded from rollback", async () => {
 test("wrong existing-copy workspace fails closed", async () => {
   const f = fixture(),
     s = server();
-  f.r.existing_full_copy_target_ids = ["22222222-2222-4222-a222-222222222222"];
+  f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
   s.data.push({
-    id: f.r.existing_full_copy_target_ids[0],
+    id: f.r.existing_ids[0],
     content: f.s.content,
     workspace_id: "wrong",
     status: "active",
@@ -256,6 +267,7 @@ test("checkpoint mode0600 and unsafe targets rejected", () => {
   assert.equal(statSync(p).mode & 0o777, 0o600);
   const unsafe = join(dir, "unsafe");
   writeFileSync(unsafe, "{}", { mode: 0o644 });
+  chmodSync(unsafe, 0o644);
   assert.throws(() => protectedJSON(unsafe, {}));
   const link = join(dir, "link");
   symlinkSync(p, link);
@@ -302,7 +314,7 @@ test("CLI dry run needs no token, makes no network request and emits no source t
   protectedJSON(s, [f.s]);
   const result = spawnSync(
     process.execPath,
-    ["tools/tenhost-import.mjs", "--manifest", m, "--sources", s],
+    ["tools/bounded-import.mjs", "--plan", m],
     {
       cwd: new URL("..", import.meta.url),
       encoding: "utf8",
@@ -332,8 +344,8 @@ test("readback preserves all provenance despite JSON key order", async () => {
     get = s.client.memories.get;
   s.client.memories.get = async (id) => {
     const m = await get(id);
-    m.metadata_.tenhost = Object.fromEntries(
-      Object.entries(m.metadata_.tenhost).reverse(),
+    m.metadata_.source_capture = Object.fromEntries(
+      Object.entries(m.metadata_.source_capture).reverse(),
     );
     return m;
   };
@@ -346,7 +358,7 @@ test("bounded batch does not start second source record", async () => {
   const records = f.records();
   records.push({
     ...records[0],
-    source_id: 2,
+    source_key: "second",
     item: { ...records[0].item, ref: "33333333-3333-4333-a333-333333333333" },
   });
   const cp = {};
@@ -371,7 +383,7 @@ test("unauthorized import leaves pending state and never retries", async () => {
 test("inactive or provenance-corrupt readback cannot verify", async () => {
   for (const mutate of [
     (m) => (m.status = "archived"),
-    (m) => (m.metadata_.tenhost.source_author_id = 999),
+    (m) => (m.metadata_.source_capture.provenance = { tampered: true }),
   ]) {
     const f = fixture(),
       s = server(),
@@ -385,4 +397,70 @@ test("inactive or provenance-corrupt readback cannot verify", async () => {
     await assert.rejects(run(f.records(), s.client, cp, () => {}));
     assert.deepEqual(cp.rollback_ids, []);
   }
+});
+
+test("unrelated support-ticket source uses identical runner with opaque customer binding", async () => {
+  const lab = fixture(),
+    support = fixture();
+  support.r.source = {
+    namespace: "helpdesk-export/v3",
+    key: "ticket#A-7",
+    version: "etag:support-9",
+    status: "active",
+    content_sha256: hash("Synthetic resolution with original details."),
+    provenance: {
+      customerRef: "tenant/blue-omega",
+      ticketLabels: ["urgent"],
+      resolvedBy: "robot-7",
+    },
+  };
+  support.r.binding = "customer:blue-omega";
+  support.s.content = "Synthetic resolution with original details.";
+  support.s.memory_type = "resolution";
+  support.s.project_ref = "queue:service";
+  support.s.sensitivity = "internal";
+  support.m.approved_routes = [
+    {
+      binding: support.r.binding,
+      workspace_id: workspace,
+      workspace_name: "synthetic",
+    },
+  ];
+  const first = lab.records()[0],
+    second = support.records()[0];
+  assert.notEqual(first.item.ref, second.item.ref);
+  const s = server();
+  await run(support.records(), s.client, {}, () => {});
+  assert.equal(
+    s.data[0].metadata_.imported_from.organization,
+    "helpdesk-export/v3",
+  );
+  assert.deepEqual(
+    s.data[0].metadata_.source_capture.provenance,
+    support.r.source.provenance,
+  );
+  assert.equal(s.data[0].content, support.s.content);
+});
+test("identical keys from independent namespaces never collide", async () => {
+  const f = fixture(),
+    other = structuredClone(f.r);
+  other.source.namespace = "digital-museum";
+  other.source.provenance = { accession: "box/alpha", curator: "synthetic" };
+  f.m.records.push(other);
+  f.m.total = 2;
+  const records = f.records();
+  assert.notEqual(records[0].item.ref, records[1].item.ref);
+  const s = server();
+  s.data.push({
+    id: "unrelated",
+    metadata_: {
+      source_capture: {
+        namespace: "another-source",
+        key: f.r.source.key,
+        version: "v1",
+      },
+    },
+  });
+  await run([records[0]], s.client, {}, () => {});
+  assert.equal(s.calls(), 1);
 });
