@@ -68,8 +68,13 @@ function screenSecret(value, depth, budget) {
   if ((budget.work -= value.length) < 0) return true;
   if (/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\b(?:sk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b|\b(?:password|passwd|api[_ -]?key|secret|token)["']?\s*[:=]\s*\S{8,}/i.test(value))
     return true;
-  // Short literal assignments are sensitive too; JSON quotes/null are handled
-  // structurally below so empty or absent structured values remain importable.
+  // Assignment context makes even one quoted character sensitive. Inspect the
+  // first character after either quote without decoding: escapes and newlines
+  // are nonempty too. An immediate matching quote remains an empty value.
+  if (/\b(?:password|passwd|api[_ -]?key|secret|token)["']?\s*[:=]\s*(["'])(?!\1)[\s\S]/i.test(value))
+    return true;
+  // Short unquoted assignments are sensitive too; JSON containers/null are
+  // handled structurally below so empty or absent values remain importable.
   if (/\b(?:password|passwd|api[_ -]?key|secret|token)["']?\s*[:=]\s*(?!\s|null\b)[^\s"'{}\[\],]/i.test(value))
     return true;
   // Preserve support for a whole JSON string containing another encoded value.

@@ -585,6 +585,39 @@ for (const [name, content] of [
     assert.throws(() => f.records(), /Preflight/);
   });
 }
+// Synthetic assignments cover each supported credential label and both quote styles.
+for (const label of ["password", "passwd", "apikey", "api_key", "api-key", "api key", "secret", "token"]) {
+  for (const quote of ['"', "'"]) {
+    test("nonempty quoted " + label + " assignments rejected (" + quote + ")", () => {
+      for (const separator of [":", "="]) {
+        for (const value of ["x", "***", " ", "\\" + quote, "\\\\", "\\n", "\\u0078", "\n", "x\ny"]) {
+          for (const key of [label, quote + label.toUpperCase() + quote]) {
+            const content = "Configuration: " + key + separator + " " + quote + value + quote;
+            assert.equal(hasSecret(content), true, content);
+            const f = fixture();
+            f.s.content = content;
+            f.r.source.content_sha256 = hash(content);
+            assert.throws(() => f.records(), {
+              name: "Error",
+              message: "Preflight validation failed; inspect private inputs",
+            }, content);
+          }
+        }
+      }
+    });
+  }
+  test("empty structured " + label + " remains importable", () => {
+    for (const value of ["", null]) {
+      const content = "Configuration: " + JSON.stringify({ [label]: value });
+      assert.equal(hasSecret(content), false, content);
+      const f = fixture();
+      f.s.content = content;
+      f.r.source.content_sha256 = hash(content);
+      assert.equal(f.records().length, 1);
+      assert.equal(hasSecret({ [label]: value }), false);
+    }
+  });
+}
 test("benign prose and fenced JSON remain importable", () => {
   for (const content of [
     'Configuration: {"nested":[{"note":"rotate credentials safely"}]} done',
