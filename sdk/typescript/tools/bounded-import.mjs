@@ -35,10 +35,29 @@ const validUUID = (x) =>
 const fail = () => {
   throw new Error("Preflight validation failed; inspect private inputs");
 };
-export function hasSecret(text) {
-  return /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\b(?:sk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b|\b(?:password|passwd|api[_ -]?key|secret|token)\s*[:=]\s*\S{8,}/i.test(
-    text,
-  );
+// Screen structured fields directly and decode JSON embedded in strings. This
+// conservative guard supplements, rather than replaces, private operator review.
+export function hasSecret(value, depth = 0) {
+  if (depth > 32) return true; // Fail closed rather than skip nested input.
+  if (value && typeof value === "object") {
+    return Object.entries(value).some(
+      ([key, child]) =>
+        (/^(?:password|passwd|api[_ -]?key|secret|token)$/i.test(key) &&
+          child != null && child !== "") ||
+        hasSecret(child, depth + 1),
+    );
+  }
+  if (typeof value !== "string") return false;
+  if (/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\b(?:sk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b|\b(?:password|passwd|api[_ -]?key|secret|token)["']?\s*[:=]\s*\S{8,}/i.test(value))
+    return true;
+  let decoded;
+  try {
+    decoded = JSON.parse(value);
+  } catch {
+    // Plain prose is allowed; the pattern also screens quoted JSON fragments.
+    return false;
+  }
+  return decoded !== value && hasSecret(decoded, depth + 1);
 }
 // Adapters produce standard MemoryExport values; this tool never interprets source schemas.
 export function prepare(plan) {
@@ -112,7 +131,10 @@ export function prepare(plan) {
       (memory.metadata != null &&
         (typeof memory.metadata !== "object" ||
           Array.isArray(memory.metadata))) ||
-      hasSecret(JSON.stringify(record))
+      [memory.project_ref, memory.task_ref, memory.run_ref].some(
+        (scope) => scope != null && (typeof scope !== "string" || !scope.trim()),
+      ) ||
+      hasSecret(record)
     )
       fail();
     const provenance = {
@@ -167,20 +189,28 @@ export function protectedJSON(path, value) {
   }
   renameSync(temp, path);
 }
-function equivalent(memory, record) {
-  const metadata = memory.metadata_ ?? memory.metadata;
+// Curated copies need not carry import provenance, but must describe the same
+// memory in the same complete scope on both initial and resumed paths.
+function sameIdentityAndScope(memory, record) {
   return (
+    memory != null &&
     memory.content === record.item.content &&
     memory.subject === record.item.subject &&
+    memory.memory_type === record.item.memory_type &&
     (memory.workspace_id ?? memory.workspace_ref) === record.workspace_id &&
-    memory.project_ref === record.item.project_ref &&
-    (memory.task_ref ?? null) === record.item.task_ref &&
-    (memory.run_ref ?? null) === record.item.run_ref &&
+    ["project_ref", "task_ref", "run_ref"].every(
+      (key) => (memory[key] ?? null) === record.item[key],
+    )
+  );
+}
+function equivalent(memory, record) {
+  const metadata = memory?.metadata_ ?? memory?.metadata;
+  return (
+    sameIdentityAndScope(memory, record) &&
     isDeepStrictEqual(
       metadata?.source_capture,
       record.item.metadata.source_capture,
     ) &&
-    memory.memory_type === record.item.memory_type &&
     Date.parse(memory.valid_from) === Date.parse(record.item.valid_from) &&
     memory.valid_until == null &&
     metadata?.capture_source_trust === "untrusted"
@@ -238,11 +268,15 @@ export async function run(
       continue;
     }
     if (entry?.state === "existing") {
+      if (
+        !record.existing_ids.length ||
+        !isDeepStrictEqual(entry.target_ids, record.existing_ids)
+      )
+        fail();
       for (const id of entry.target_ids) {
         const memory = await client.memories.get(id);
         if (
-          memory.content !== record.item.content ||
-          memory.workspace_id !== record.workspace_id ||
+          !sameIdentityAndScope(memory, record) ||
           memory.status !== "active"
         )
           fail();
@@ -291,8 +325,7 @@ export async function run(
       for (const id of record.existing_ids) {
         const memory = await client.memories.get(id);
         if (
-          memory.content !== record.item.content ||
-          memory.workspace_id !== record.workspace_id ||
+          !sameIdentityAndScope(memory, record) ||
           memory.status !== "active"
         )
           throw new Error(

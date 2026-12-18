@@ -215,7 +215,7 @@ test("existing curated copy excluded from rollback", async () => {
   f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
   s.data.push({
     id: f.r.existing_ids[0],
-    content: f.s.content,
+    ...f.s,
     workspace_id: workspace,
     status: "active",
     metadata_: {},
@@ -231,7 +231,7 @@ test("wrong existing-copy workspace fails closed", async () => {
   f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
   s.data.push({
     id: f.r.existing_ids[0],
-    content: f.s.content,
+    ...f.s,
     workspace_id: "wrong",
     status: "active",
     metadata_: {},
@@ -463,4 +463,86 @@ test("identical keys from independent namespaces never collide", async () => {
   });
   await run([records[0]], s.client, {}, () => {});
   assert.equal(s.calls(), 1);
+});
+
+for (const field of ["project_ref", "task_ref", "run_ref", "subject", "memory_type", "workspace_id", "content", "status"]) {
+  for (const resumed of [false, true]) {
+    test(
+      "curated copy rejects changed " + field + (resumed ? " on resume" : " initially"),
+      async () => {
+        const f = fixture(), s = server(), cp = {};
+        f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
+        s.data.push({ ...f.s, id: f.r.existing_ids[0], workspace_id: workspace,
+          status: "active", metadata_: {} });
+        const records = f.records();
+        if (resumed) await run(records, s.client, cp, () => {});
+        s.data[0][field] = "different";
+        await assert.rejects(run(records, s.client, cp, () => {}));
+        assert.equal(s.calls(), 0);
+        assert.deepEqual(cp.rollback_ids, []);
+        if (!resumed) assert.deepEqual(cp.entries, {});
+      },
+    );
+  }
+}
+test("curated resume validates exact nonempty approved IDs", async () => {
+  for (const target_ids of [[], ["33333333-3333-4333-a333-333333333333"], null]) {
+    const f = fixture(), s = server();
+    f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
+    const records = f.records();
+    const cp = { entries: { [records[0].item.ref]: { state: "existing", target_ids } } };
+    await assert.rejects(run(records, s.client, cp, () => {}));
+    assert.equal(s.calls(), 0);
+  }
+});
+test("curated copies normalize absent and null optional scopes", async () => {
+  const f = fixture(), s = server(), cp = {};
+  delete f.s.project_ref;
+  f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
+  s.data.push({ ...f.s, id: f.r.existing_ids[0], workspace_id: workspace,
+    project_ref: null, status: "active", metadata_: {} });
+  await run(f.records(), s.client, cp, () => {});
+  await run(f.records(), s.client, cp, () => {});
+  assert.equal(s.calls(), 0);
+  assert.deepEqual(cp.rollback_ids, []);
+});
+for (const field of ["project_ref", "task_ref", "run_ref"]) {
+  test("invalid scope rejected: " + field, () => {
+    for (const value of [17, {}, [], "", "   "]) {
+      const f = fixture();
+      f.s[field] = value;
+      assert.throws(() => f.records());
+    }
+  });
+}
+for (const content of [
+  '{"password":"synthetic-long-secret"}',
+  '{"nested":[{"api_key":"synthetic-long-secret"}]}',
+  '{"password":"tiny"}',
+  JSON.stringify(JSON.stringify({ password: "synthetic-long-secret" })),
+  '{"pass' + String.fromCharCode(92) + 'u0077ord":"synthetic-long-secret"}',
+  'Example: {"token":"synthetic-long-secret"}',
+]) {
+  test("JSON secret content is rejected before import: " + content.slice(0, 30), () => {
+    const f = fixture();
+    f.s.content = content;
+    f.r.source.content_sha256 = hash(content);
+    assert.ok(hasSecret(content));
+    assert.throws(() => f.records(), /Preflight/);
+  });
+}
+test("structured metadata and provenance secrets fail closed", () => {
+  for (const field of ["metadata", "provenance"]) {
+    const f = fixture();
+    (field === "metadata" ? f.s : f.r.source)[field] = {
+      nested: [{ password: "synthetic-long-secret" }],
+    };
+    assert.throws(() => f.records(), /Preflight/);
+  }
+});
+test("benign JSON remains accepted; excessive nesting fails closed", () => {
+  assert.equal(hasSecret('{"note":"rotate credentials safely","count":42}'), false);
+  let nested = { note: "synthetic" };
+  for (let i = 0; i < 40; i++) nested = { nested };
+  assert.equal(hasSecret(nested), true);
 });
