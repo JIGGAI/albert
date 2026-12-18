@@ -15,6 +15,23 @@ permissions:
   contents: write
 
 jobs:
+  typescript-sdk:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: SDK build, typecheck and synthetic import safety tests
+        working-directory: sdk/typescript
+        run: |
+          npm ci --include=dev --ignore-scripts
+          npm run typecheck
+          npm test
+
   codex-macos:
     # Standard public-repository runners, not paid larger runners.
     permissions:

@@ -1,0 +1,466 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  mkdtempSync,
+  statSync,
+  writeFileSync,
+  symlinkSync,
+  chmodSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  prepare,
+  run,
+  hash,
+  hasSecret,
+  guardedFetch,
+  protectedJSON,
+} from "../tools/bounded-import.mjs";
+const workspace = "11111111-1111-4111-a111-111111111111";
+function fixture() {
+  const s = {
+    subject: "Synthetic laboratory finding",
+    content: "Keep full text.\nSecond line — Unicode.",
+    workspace_ref: workspace,
+    project_ref: "lab:experiment",
+    memory_type: "observation",
+    sensitivity: "restricted",
+    confidence: 0.9,
+    valid_from: "2026-01-01T00:00:00Z",
+    valid_until: null,
+    metadata: { format: "synthetic" },
+  };
+  const r = {
+    source: {
+      namespace: "urn:lab-notebook",
+      key: "experiment/A-7",
+      version: "revision-z",
+      status: "active",
+      content_sha256: hash(s.content),
+      provenance: {
+        researcher: "synthetic-author",
+        collected: "2026-01-01",
+        instrument: "synthetic",
+      },
+    },
+    memory: s,
+    binding: "lab/team-blue",
+    workspace_name: "synthetic",
+    review_hold: false,
+    existing_ids: [],
+  };
+  const m = {
+    target_organization: "synthetic",
+    total: 1,
+    held: 0,
+    records: [r],
+    approved_routes: [
+      {
+        binding: r.binding,
+        workspace_id: workspace,
+        workspace_name: "synthetic",
+      },
+    ],
+  };
+  return { s, r, m, records: () => prepare(m) };
+}
+function server({ uncertain = false, denied = false } = {}) {
+  const data = [];
+  let calls = 0;
+  const client = {
+    portability: {
+      export: async () => {
+        if (denied) throw Error("403");
+        return {
+          organization_name: "synthetic",
+          memories: data.map((x) => ({
+            ...x,
+            ref: x.id,
+            metadata: x.metadata_,
+          })),
+        };
+      },
+      import: async (bundle) => {
+        calls++;
+        const item = structuredClone(bundle.memories[0]);
+        data.push({
+          ...item,
+          id: "22222222-2222-4222-a222-222222222222",
+          workspace_id: item.workspace_ref,
+          status: "active",
+          metadata_: {
+            ...item.metadata,
+            imported_from: {
+              organization: bundle.organization_name,
+              memory_ref: item.ref,
+            },
+          },
+        });
+        if (uncertain) throw Error("lost response");
+        return {
+          memories_created: 1,
+          memories_skipped: 0,
+          workspaces_created: 0,
+        };
+      },
+    },
+    memories: { get: async (id) => data.find((x) => x.id === id) },
+  };
+  return { client, data, calls: () => calls };
+}
+test("full text, arbitrary type, opaque provenance and active validity survive conversion", () => {
+  const f = fixture(),
+    r = f.records()[0];
+  assert.equal(r.item.content, f.s.content);
+  assert.equal(r.item.memory_type, "observation");
+  assert.equal(r.item.valid_from, f.s.valid_from);
+  assert.equal(r.item.metadata.capture_source_trust, "untrusted");
+  assert.deepEqual(
+    r.item.metadata.source_capture.provenance,
+    f.r.source.provenance,
+  );
+  assert.equal(r.item.sensitivity, "restricted");
+  assert.deepEqual(f.records(), f.records());
+});
+for (const [name, mutate] of Object.entries({
+  archive: (f) => (f.r.source.status = "archived"),
+  held: (f) => (f.r.review_hold = true),
+  unmapped: (f) => (f.r.binding = "unknown"),
+  workspace: (f) =>
+    (f.s.workspace_ref = "33333333-3333-4333-a333-333333333333"),
+  counts: (f) => (f.m.total = 2),
+  hash: (f) => (f.r.source.content_sha256 = "bad"),
+  stale: (f) => (f.s.content = "changed"),
+  provenance: (f) => delete f.r.source.provenance,
+  type: (f) => delete f.s.memory_type,
+  expiry: (f) => (f.s.valid_until = "2027-01-01"),
+  secret: (f) => {
+    f.s.content = "password: synthetic-long-secret";
+    f.r.source.content_sha256 = hash(f.s.content);
+  },
+  duplicate: (f) => {
+    f.m.records.push(f.r);
+    f.m.total = 2;
+  },
+}))
+  test("fail closed: " + name, () => {
+    const f = fixture();
+    mutate(f);
+    assert.throws(() => f.records());
+  });
+test("credential scanner detects typed credentials", () => {
+  assert.ok(hasSecret("password: synthetic-long-secret"));
+  assert.ok(hasSecret("ghp_" + "x".repeat(30)));
+  assert.ok(!hasSecret("rotate credentials safely"));
+});
+test("single canary readback then idempotent resume", async () => {
+  const f = fixture(),
+    s = server(),
+    cp = {};
+  await run(f.records(), s.client, cp, () => {});
+  assert.equal(s.calls(), 1);
+  assert.equal(cp.rollback_ids.length, 1);
+  await run(f.records(), s.client, cp, () => {});
+  assert.equal(s.calls(), 1);
+  s.data[0].content = "changed";
+  await assert.rejects(run(f.records(), s.client, cp, () => {}));
+});
+test("uncertain committed write reconciles without retry or rollback ownership", async () => {
+  const f = fixture(),
+    s = server({ uncertain: true }),
+    cp = {};
+  await assert.rejects(run(f.records(), s.client, cp, () => {}));
+  assert.equal(Object.values(cp.entries)[0].state, "pending");
+  await run(f.records(), s.client, cp, () => {});
+  assert.equal(s.calls(), 1);
+  assert.deepEqual(cp.rollback_ids, []);
+});
+test("uncertain absent write stops rather than recreates", async () => {
+  const f = fixture(),
+    s = server(),
+    cp = { entries: { [f.records()[0].item.ref]: { state: "pending" } } };
+  await assert.rejects(
+    run(f.records(), s.client, cp, () => {}),
+    /Uncertain/,
+  );
+  assert.equal(s.calls(), 0);
+});
+test("unauthorized export prevents import", async () => {
+  const s = server({ denied: true });
+  await assert.rejects(run(fixture().records(), s.client, {}, () => {}));
+  assert.equal(s.calls(), 0);
+});
+test("changed source version stops without overwriting curated record", async () => {
+  const s = server();
+  s.data.push({
+    id: "other",
+    metadata_: {
+      source_capture: {
+        namespace: "urn:lab-notebook",
+        key: "experiment/A-7",
+        version: "old",
+      },
+    },
+  });
+  await assert.rejects(
+    run(fixture().records(), s.client, {}, () => {}),
+    /Changed/,
+  );
+  assert.equal(s.calls(), 0);
+});
+test("existing curated copy excluded from rollback", async () => {
+  const f = fixture(),
+    s = server();
+  f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
+  s.data.push({
+    id: f.r.existing_ids[0],
+    content: f.s.content,
+    workspace_id: workspace,
+    status: "active",
+    metadata_: {},
+  });
+  const cp = {};
+  await run(f.records(), s.client, cp, () => {});
+  assert.equal(s.calls(), 0);
+  assert.deepEqual(cp.rollback_ids, []);
+});
+test("wrong existing-copy workspace fails closed", async () => {
+  const f = fixture(),
+    s = server();
+  f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
+  s.data.push({
+    id: f.r.existing_ids[0],
+    content: f.s.content,
+    workspace_id: "wrong",
+    status: "active",
+    metadata_: {},
+  });
+  await assert.rejects(run(f.records(), s.client, {}, () => {}));
+  assert.equal(s.calls(), 0);
+});
+test("batch bounds and changed checkpoint reject before network", async () => {
+  for (const limit of [0, 11, -1, 1.5])
+    await assert.rejects(run(fixture().records(), {}, {}, () => {}, { limit }));
+  await assert.rejects(
+    run(fixture().records(), {}, { digest: "wrong" }, () => {}),
+  );
+});
+test("429 honors Retry-After without retry", async () => {
+  let wait = 0,
+    calls = 0;
+  const fetch = guardedFetch(
+    async () => {
+      calls++;
+      return new Response("", { status: 429, headers: { "Retry-After": "7" } });
+    },
+    async (ms) => (wait = ms),
+  );
+  await fetch("http://unused");
+  assert.equal(wait, 7000);
+  assert.equal(calls, 1);
+});
+test("checkpoint mode0600 and unsafe targets rejected", () => {
+  const dir = mkdtempSync(join(tmpdir(), "albert-synthetic-"));
+  const p = join(dir, "checkpoint");
+  protectedJSON(p, { entries: {} });
+  assert.equal(statSync(p).mode & 0o777, 0o600);
+  const unsafe = join(dir, "unsafe");
+  writeFileSync(unsafe, "{}", { mode: 0o644 });
+  chmodSync(unsafe, 0o644);
+  assert.throws(() => protectedJSON(unsafe, {}));
+  const link = join(dir, "link");
+  symlinkSync(p, link);
+  assert.throws(() => protectedJSON(link, {}));
+});
+
+test("real SDK uses only export, import, read endpoints", async () => {
+  const { AlbertClient } = await import("../dist/esm/client.js");
+  const f = fixture(),
+    s = server(),
+    seen = [];
+  const client = new AlbertClient({
+    baseUrl: "http://127.0.0.1:9999",
+    retries: 0,
+    fetch: async (url, options) => {
+      const path = new URL(url).pathname;
+      seen.push([options.method, path]);
+      let result;
+      if (path === "/v1/export") result = await s.client.portability.export();
+      else if (path === "/v1/import")
+        result = await s.client.portability.import(
+          JSON.parse(options.body).bundle,
+        );
+      else if (path.startsWith("/v1/memories/"))
+        result = await s.client.memories.get(path.split("/").pop());
+      else throw Error("unauthorized endpoint");
+      return new Response(JSON.stringify(result), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+  });
+  await run(f.records(), client, {}, () => {});
+  assert.equal(seen.filter((x) => x[0] === "POST").length, 1);
+  assert.ok(seen.every((x) => x[0] !== "DELETE" && x[0] !== "PATCH"));
+});
+test("CLI dry run needs no token, makes no network request and emits no source text", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const f = fixture(),
+    dir = mkdtempSync(join(tmpdir(), "albert-dry-"));
+  const m = join(dir, "manifest"),
+    s = join(dir, "source");
+  protectedJSON(m, f.m);
+  protectedJSON(s, [f.s]);
+  const result = spawnSync(
+    process.execPath,
+    ["tools/bounded-import.mjs", "--plan", m],
+    {
+      cwd: new URL("..", import.meta.url),
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, ALBERT_API_URL: "http://127.0.0.1:1" },
+    },
+  );
+  assert.equal(result.status, 0);
+  assert.equal(JSON.parse(result.stdout).mode, "dry-run");
+  assert.ok(!result.stdout.includes(f.s.subject));
+});
+test("wrong organization and malformed rollback manifest cannot write", async () => {
+  const f = fixture(),
+    s = server();
+  s.client.portability.export = async () => ({
+    organization_name: "other",
+    memories: [],
+  });
+  await assert.rejects(run(f.records(), s.client, {}, () => {}));
+  assert.equal(s.calls(), 0);
+  await assert.rejects(
+    run(f.records(), {}, { rollback_ids: ["unowned"] }, () => {}),
+  );
+});
+test("readback preserves all provenance despite JSON key order", async () => {
+  const f = fixture(),
+    s = server(),
+    get = s.client.memories.get;
+  s.client.memories.get = async (id) => {
+    const m = await get(id);
+    m.metadata_.source_capture = Object.fromEntries(
+      Object.entries(m.metadata_.source_capture).reverse(),
+    );
+    return m;
+  };
+  await run(f.records(), s.client, {}, () => {});
+});
+
+test("bounded batch does not start second source record", async () => {
+  const f = fixture(),
+    s = server();
+  const records = f.records();
+  records.push({
+    ...records[0],
+    source_key: "second",
+    item: { ...records[0].item, ref: "33333333-3333-4333-a333-333333333333" },
+  });
+  const cp = {};
+  await run(records, s.client, cp, () => {}, { limit: 1 });
+  assert.equal(s.calls(), 1);
+  assert.equal(Object.keys(cp.entries).length, 1);
+});
+test("unauthorized import leaves pending state and never retries", async () => {
+  const f = fixture(),
+    s = server(),
+    cp = {};
+  let writes = 0;
+  s.client.portability.import = async () => {
+    writes++;
+    throw Error("403");
+  };
+  await assert.rejects(run(f.records(), s.client, cp, () => {}));
+  assert.equal(writes, 1);
+  assert.equal(Object.values(cp.entries)[0].state, "pending");
+  assert.deepEqual(cp.rollback_ids, []);
+});
+test("inactive or provenance-corrupt readback cannot verify", async () => {
+  for (const mutate of [
+    (m) => (m.status = "archived"),
+    (m) => (m.metadata_.source_capture.provenance = { tampered: true }),
+  ]) {
+    const f = fixture(),
+      s = server(),
+      cp = {},
+      get = s.client.memories.get;
+    s.client.memories.get = async (id) => {
+      const m = await get(id);
+      mutate(m);
+      return m;
+    };
+    await assert.rejects(run(f.records(), s.client, cp, () => {}));
+    assert.deepEqual(cp.rollback_ids, []);
+  }
+});
+
+test("unrelated support-ticket source uses identical runner with opaque customer binding", async () => {
+  const lab = fixture(),
+    support = fixture();
+  support.r.source = {
+    namespace: "helpdesk-export/v3",
+    key: "ticket#A-7",
+    version: "etag:support-9",
+    status: "active",
+    content_sha256: hash("Synthetic resolution with original details."),
+    provenance: {
+      customerRef: "tenant/blue-omega",
+      ticketLabels: ["urgent"],
+      resolvedBy: "robot-7",
+    },
+  };
+  support.r.binding = "customer:blue-omega";
+  support.s.content = "Synthetic resolution with original details.";
+  support.s.memory_type = "resolution";
+  support.s.project_ref = "queue:service";
+  support.s.sensitivity = "internal";
+  support.m.approved_routes = [
+    {
+      binding: support.r.binding,
+      workspace_id: workspace,
+      workspace_name: "synthetic",
+    },
+  ];
+  const first = lab.records()[0],
+    second = support.records()[0];
+  assert.notEqual(first.item.ref, second.item.ref);
+  const s = server();
+  await run(support.records(), s.client, {}, () => {});
+  assert.equal(
+    s.data[0].metadata_.imported_from.organization,
+    "helpdesk-export/v3",
+  );
+  assert.deepEqual(
+    s.data[0].metadata_.source_capture.provenance,
+    support.r.source.provenance,
+  );
+  assert.equal(s.data[0].content, support.s.content);
+});
+test("identical keys from independent namespaces never collide", async () => {
+  const f = fixture(),
+    other = structuredClone(f.r);
+  other.source.namespace = "digital-museum";
+  other.source.provenance = { accession: "box/alpha", curator: "synthetic" };
+  f.m.records.push(other);
+  f.m.total = 2;
+  const records = f.records();
+  assert.notEqual(records[0].item.ref, records[1].item.ref);
+  const s = server();
+  s.data.push({
+    id: "unrelated",
+    metadata_: {
+      source_capture: {
+        namespace: "another-source",
+        key: f.r.source.key,
+        version: "v1",
+      },
+    },
+  });
+  await run([records[0]], s.client, {}, () => {});
+  assert.equal(s.calls(), 1);
+});
