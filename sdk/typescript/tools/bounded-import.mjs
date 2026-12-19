@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+// Deterministic content/identity fingerprint, not password storage.
 export const hash = (value) => createHash("sha256").update(value).digest("hex");
 const uuid = (value) => {
   const h = hash(value);
@@ -35,10 +36,118 @@ const validUUID = (x) =>
 const fail = () => {
   throw new Error("Preflight validation failed; inspect private inputs");
 };
-export function hasSecret(text) {
-  return /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\b(?:sk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b|\b(?:password|passwd|api[_ -]?key|secret|token)\s*[:=]\s*\S{8,}/i.test(
-    text,
-  );
+// Screen structured fields and JSON containers/strings embedded in prose/fences.
+// Shared per-record budgets bound repeated decoding, candidate parsing and traversal.
+// Exhaustion is a review hold, never permission to skip the rest of the input.
+// This conservative guard supplements, rather than replaces, private operator review.
+const SECRET_SCAN_DEPTH = 32;
+const SECRET_SCAN_WORK = 1_000_000; // UTF-16 code units scanned/parsed cumulatively.
+const SECRET_SCAN_NODES = 10_000;
+const SECRET_SCAN_CANDIDATES = 256;
+export function hasSecret(value) {
+  const budget = {
+    work: SECRET_SCAN_WORK,
+    nodes: SECRET_SCAN_NODES,
+    candidates: SECRET_SCAN_CANDIDATES,
+  };
+  return screenSecret(value, 0, budget);
+}
+function screenSecret(value, depth, budget) {
+  if (depth > SECRET_SCAN_DEPTH || --budget.nodes < 0) return true;
+  if (value && typeof value === "object") {
+    for (const key in value) {
+      if (!Object.hasOwn(value, key)) continue;
+      const child = value[key];
+      if ((/^(?:password|passwd|api[_ -]?key|secret|token)$/i.test(key) &&
+          child != null && child !== "") ||
+          screenSecret(key, depth + 1, budget) ||
+          screenSecret(child, depth + 1, budget)) return true;
+    }
+    return false;
+  }
+  if (typeof value !== "string") return false;
+  if ((budget.work -= value.length) < 0) return true;
+  if (/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\b(?:sk|ghp|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b|\b(?:password|passwd|api[_ -]?key|secret|token)["']?\s*[:=]\s*\S{8,}/i.test(value))
+    return true;
+  // Assignment context makes even one quoted character sensitive. Inspect the
+  // first character after either quote without decoding: escapes and newlines
+  // are nonempty too. An immediate matching quote remains an empty value.
+  if (/\b(?:password|passwd|api[_ -]?key|secret|token)["']?\s*[:=]\s*(["'])(?!\1)[\s\S]/i.test(value))
+    return true;
+  // Short unquoted assignments are sensitive too; JSON containers/null are
+  // handled structurally below so empty or absent values remain importable.
+  if (/\b(?:password|passwd|api[_ -]?key|secret|token)["']?\s*[:=]\s*(?!\s|null\b)[^\s"'{}\[\],]/i.test(value))
+    return true;
+  // Preserve support for a whole JSON string containing another encoded value.
+  let whole;
+  let parsed = false;
+  if ((budget.work -= value.length) < 0) return true;
+  try {
+    whole = JSON.parse(value);
+    parsed = true;
+  } catch {
+    // Continue with bounded fragment scanning.
+  }
+  if (parsed) return whole !== value && screenSecret(whole, depth + 1, budget);
+  // Inspect every container start, including starts inside malformed wrappers
+  // or quoted prose. Never skip failed candidates.
+  for (let start = 0; start < value.length; start++) {
+    if (value[start] !== "{" && value[start] !== "[" && value[start] !== '"') continue;
+    if (--budget.candidates < 0) return true;
+    if (value[start] === '"') {
+      let escaped = false;
+      for (let end = start + 1; end < value.length; end++) {
+        if (--budget.work < 0) return true;
+        const char = value[end];
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') {
+          if ((budget.work -= end - start + 1) < 0) return true;
+          let decoded;
+          try { decoded = JSON.parse(value.slice(start, end + 1)); }
+          catch { break; }
+          if (screenSecret(decoded, depth + 1, budget)) return true;
+          // A quote may be the end of malformed prose AND a later valid start.
+          // Keep overlapping candidates; shared budgets bound the extra work.
+          break;
+        }
+      }
+      // Invalid/unterminated candidates never hide later fragment starts.
+      continue;
+    }
+    const stack = [];
+    let quoted = false;
+    let escaped = false;
+    for (let end = start; end < value.length; end++) {
+      if (--budget.work < 0) return true;
+      const char = value[end];
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') quoted = false;
+        continue;
+      }
+      if (char === '"') quoted = true;
+      else if (char === "{" || char === "[") {
+        stack.push(char);
+        if (depth + stack.length > SECRET_SCAN_DEPTH) return true;
+      } else if (char === "}" || char === "]") {
+        if (stack.pop() !== (char === "}" ? "{" : "[")) break;
+        if (!stack.length) {
+          const length = end - start + 1;
+          if ((budget.work -= length) < 0) return true;
+          let decoded;
+          try { decoded = JSON.parse(value.slice(start, end + 1)); }
+          catch { break; }
+          if (screenSecret(decoded, depth + 1, budget)) return true;
+          // A successful parse recursively screens all its values and keys.
+          start = end;
+          break;
+        }
+      }
+    }
+  }
+  return false;
 }
 // Adapters produce standard MemoryExport values; this tool never interprets source schemas.
 export function prepare(plan) {
@@ -79,6 +188,9 @@ export function prepare(plan) {
       Array.isArray(source.provenance)
     )
       fail();
+    // Reject sensitive records before reading/verifying content fingerprints.
+    // Rejected content must never need a digest, including in preflight tests.
+    if (hasSecret(record)) fail();
     const identity = JSON.stringify([source.namespace, source.key]);
     if (seen.has(identity)) fail();
     seen.add(identity);
@@ -112,7 +224,9 @@ export function prepare(plan) {
       (memory.metadata != null &&
         (typeof memory.metadata !== "object" ||
           Array.isArray(memory.metadata))) ||
-      hasSecret(JSON.stringify(record))
+      [memory.project_ref, memory.task_ref, memory.run_ref].some(
+        (scope) => scope != null && (typeof scope !== "string" || !scope.trim()),
+      )
     )
       fail();
     const provenance = {
@@ -167,20 +281,28 @@ export function protectedJSON(path, value) {
   }
   renameSync(temp, path);
 }
-function equivalent(memory, record) {
-  const metadata = memory.metadata_ ?? memory.metadata;
+// Curated copies need not carry import provenance, but must describe the same
+// memory in the same complete scope on both initial and resumed paths.
+function sameIdentityAndScope(memory, record) {
   return (
+    memory != null &&
     memory.content === record.item.content &&
     memory.subject === record.item.subject &&
+    memory.memory_type === record.item.memory_type &&
     (memory.workspace_id ?? memory.workspace_ref) === record.workspace_id &&
-    memory.project_ref === record.item.project_ref &&
-    (memory.task_ref ?? null) === record.item.task_ref &&
-    (memory.run_ref ?? null) === record.item.run_ref &&
+    ["project_ref", "task_ref", "run_ref"].every(
+      (key) => (memory[key] ?? null) === record.item[key],
+    )
+  );
+}
+function equivalent(memory, record) {
+  const metadata = memory?.metadata_ ?? memory?.metadata;
+  return (
+    sameIdentityAndScope(memory, record) &&
     isDeepStrictEqual(
       metadata?.source_capture,
       record.item.metadata.source_capture,
     ) &&
-    memory.memory_type === record.item.memory_type &&
     Date.parse(memory.valid_from) === Date.parse(record.item.valid_from) &&
     memory.valid_until == null &&
     metadata?.capture_source_trust === "untrusted"
@@ -238,11 +360,15 @@ export async function run(
       continue;
     }
     if (entry?.state === "existing") {
+      if (
+        !record.existing_ids.length ||
+        !isDeepStrictEqual(entry.target_ids, record.existing_ids)
+      )
+        fail();
       for (const id of entry.target_ids) {
         const memory = await client.memories.get(id);
         if (
-          memory.content !== record.item.content ||
-          memory.workspace_id !== record.workspace_id ||
+          !sameIdentityAndScope(memory, record) ||
           memory.status !== "active"
         )
           fail();
@@ -291,8 +417,7 @@ export async function run(
       for (const id of record.existing_ids) {
         const memory = await client.memories.get(id);
         if (
-          memory.content !== record.item.content ||
-          memory.workspace_id !== record.workspace_id ||
+          !sameIdentityAndScope(memory, record) ||
           memory.status !== "active"
         )
           throw new Error(

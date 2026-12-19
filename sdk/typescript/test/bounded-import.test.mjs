@@ -65,6 +65,24 @@ function fixture() {
   };
   return { s, r, m, records: () => prepare(m) };
 }
+// A non-enumerable sentinel lets secret screening inspect the complete record,
+// but fails if preflight reaches digest verification before rejecting it.
+function assertSecretRejectedBeforeFingerprint(f) {
+  let reads = 0;
+  Object.defineProperty(f.r.source, "content_sha256", {
+    configurable: true,
+    enumerable: false,
+    get() {
+      reads++;
+      throw new Error("Rejected record reached fingerprint verification");
+    },
+  });
+  assert.throws(() => f.records(), {
+    name: "Error",
+    message: "Preflight validation failed; inspect private inputs",
+  });
+  assert.equal(reads, 0);
+}
 function server({ uncertain = false, denied = false } = {}) {
   const data = [];
   let calls = 0;
@@ -137,7 +155,7 @@ for (const [name, mutate] of Object.entries({
   expiry: (f) => (f.s.valid_until = "2027-01-01"),
   secret: (f) => {
     f.s.content = "password: synthetic-long-secret";
-    f.r.source.content_sha256 = hash(f.s.content);
+    assertSecretRejectedBeforeFingerprint(f);
   },
   duplicate: (f) => {
     f.m.records.push(f.r);
@@ -215,7 +233,7 @@ test("existing curated copy excluded from rollback", async () => {
   f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
   s.data.push({
     id: f.r.existing_ids[0],
-    content: f.s.content,
+    ...f.s,
     workspace_id: workspace,
     status: "active",
     metadata_: {},
@@ -231,7 +249,7 @@ test("wrong existing-copy workspace fails closed", async () => {
   f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
   s.data.push({
     id: f.r.existing_ids[0],
-    content: f.s.content,
+    ...f.s,
     workspace_id: "wrong",
     status: "active",
     metadata_: {},
@@ -463,4 +481,209 @@ test("identical keys from independent namespaces never collide", async () => {
   });
   await run([records[0]], s.client, {}, () => {});
   assert.equal(s.calls(), 1);
+});
+
+for (const field of ["project_ref", "task_ref", "run_ref", "subject", "memory_type", "workspace_id", "content", "status"]) {
+  for (const resumed of [false, true]) {
+    test(
+      "curated copy rejects changed " + field + (resumed ? " on resume" : " initially"),
+      async () => {
+        const f = fixture(), s = server(), cp = {};
+        f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
+        s.data.push({ ...f.s, id: f.r.existing_ids[0], workspace_id: workspace,
+          status: "active", metadata_: {} });
+        const records = f.records();
+        if (resumed) await run(records, s.client, cp, () => {});
+        s.data[0][field] = "different";
+        await assert.rejects(run(records, s.client, cp, () => {}));
+        assert.equal(s.calls(), 0);
+        assert.deepEqual(cp.rollback_ids, []);
+        if (!resumed) assert.deepEqual(cp.entries, {});
+      },
+    );
+  }
+}
+test("curated resume validates exact nonempty approved IDs", async () => {
+  for (const target_ids of [[], ["33333333-3333-4333-a333-333333333333"], null]) {
+    const f = fixture(), s = server();
+    f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
+    const records = f.records();
+    const cp = { entries: { [records[0].item.ref]: { state: "existing", target_ids } } };
+    await assert.rejects(run(records, s.client, cp, () => {}));
+    assert.equal(s.calls(), 0);
+  }
+});
+test("curated copies normalize absent and null optional scopes", async () => {
+  const f = fixture(), s = server(), cp = {};
+  delete f.s.project_ref;
+  f.r.existing_ids = ["22222222-2222-4222-a222-222222222222"];
+  s.data.push({ ...f.s, id: f.r.existing_ids[0], workspace_id: workspace,
+    project_ref: null, status: "active", metadata_: {} });
+  await run(f.records(), s.client, cp, () => {});
+  await run(f.records(), s.client, cp, () => {});
+  assert.equal(s.calls(), 0);
+  assert.deepEqual(cp.rollback_ids, []);
+});
+for (const field of ["project_ref", "task_ref", "run_ref"]) {
+  test("invalid scope rejected: " + field, () => {
+    for (const value of [17, {}, [], "", "   "]) {
+      const f = fixture();
+      f.s[field] = value;
+      assert.throws(() => f.records());
+    }
+  });
+}
+for (const content of [
+  '{"password":"synthetic-long-secret"}',
+  '{"nested":[{"api_key":"synthetic-long-secret"}]}',
+  '{"password":"tiny"}',
+  JSON.stringify(JSON.stringify({ password: "synthetic-long-secret" })),
+  '{"pass' + String.fromCharCode(92) + 'u0077ord":"synthetic-long-secret"}',
+  'Example: {"token":"synthetic-long-secret"}',
+]) {
+  test("JSON secret content is rejected before import: " + content.slice(0, 30), () => {
+    const f = fixture();
+    f.s.content = content;
+    assert.ok(hasSecret(content));
+    assertSecretRejectedBeforeFingerprint(f);
+  });
+}
+test("structured metadata and provenance secrets fail closed", () => {
+  for (const field of ["metadata", "provenance"]) {
+    const f = fixture();
+    (field === "metadata" ? f.s : f.r.source)[field] = {
+      nested: [{ password: "synthetic-long-secret" }],
+    };
+    assertSecretRejectedBeforeFingerprint(f);
+  }
+});
+test("benign JSON remains accepted; excessive nesting fails closed", () => {
+  assert.equal(hasSecret('{"note":"rotate credentials safely","count":42}'), false);
+  let nested = { note: "synthetic" };
+  for (let i = 0; i < 40; i++) nested = { nested };
+  assert.equal(hasSecret(nested), true);
+});
+
+const escapedPassword = String.raw`{"pass\u0077ord":"fixture-secret"}`;
+for (const [name, content] of [
+  ["exact prose", "Configuration: " + escapedPassword],
+  ["code fence", "```json\n" + escapedPassword + "\n```"],
+  ["nested prose", 'Configuration: {"nested":[' + escapedPassword + ']} suffix'],
+  ["nested fence", "```json\n" + '[{"nested":' + escapedPassword + '}]' + "\n```"],
+  ["multiple fragments", 'Example: {"ok":true}; Configuration: ' + escapedPassword],
+  ["malformed wrapper", 'Configuration: {invalid ' + escapedPassword],
+  ["mismatched wrapper", 'Configuration: [} ' + escapedPassword],
+  ["quoted braces", 'Configuration: {"note":"} [ \\\"", "nested":' + escapedPassword + '}'],
+  ["JSON encoded fragment", 'Configuration: ' + JSON.stringify({ note: "Example: " + escapedPassword })],
+  ["short escaped credential", "Configuration: " + escapedPassword.replace("fixture-secret", "x")],
+]) {
+  test("embedded escaped JSON rejected: " + name, () => {
+    assert.equal(hasSecret(content), true);
+    const f = fixture();
+    f.s.content = content;
+    assertSecretRejectedBeforeFingerprint(f);
+  });
+}
+for (const [name, content] of [
+  ["exact review reproduction", 'Configuration: ' + JSON.stringify('{"pass' + String.fromCharCode(92) + 'u0077ord":"fixture-secret"}')],
+  ["encoded fence", "```json\n" + JSON.stringify(escapedPassword) + "\n```"],
+  ["repeated prose encoding", "Configuration: " + JSON.stringify(JSON.stringify(JSON.stringify(escapedPassword))) + " suffix"],
+  ["repeated fenced encoding", "```json\n" + JSON.stringify(JSON.stringify(escapedPassword)) + "\n```"],
+  ["malformed prefix", 'Configuration: {invalid "bad\\q" ' + JSON.stringify(escapedPassword)],
+  ["short masked literal", "password: ***"],
+  ["single character literal", "password: x"],
+]) {
+  test("encoded string and short literal rejected: " + name, () => {
+    assert.equal(hasSecret(content), true);
+    const f = fixture();
+    f.s.content = content;
+    assertSecretRejectedBeforeFingerprint(f);
+  });
+}
+// Synthetic assignments cover each supported credential label and both quote styles.
+for (const label of ["password", "passwd", "apikey", "api_key", "api-key", "api key", "secret", "token"]) {
+  for (const quote of ['"', "'"]) {
+    test("nonempty quoted " + label + " assignments rejected (" + quote + ")", () => {
+      for (const separator of [":", "="]) {
+        for (const value of ["x", "***", " ", "\\" + quote, "\\\\", "\\n", "\\u0078", "\n", "x\ny"]) {
+          for (const key of [label, quote + label.toUpperCase() + quote]) {
+            const content = "Configuration: " + key + separator + " " + quote + value + quote;
+            assert.equal(hasSecret(content), true, content);
+            const f = fixture();
+            f.s.content = content;
+            assertSecretRejectedBeforeFingerprint(f);
+            assert.throws(() => f.records(), {
+              name: "Error",
+              message: "Preflight validation failed; inspect private inputs",
+            }, content);
+          }
+        }
+      }
+    });
+  }
+  test("empty structured " + label + " remains importable", () => {
+    for (const value of ["", null]) {
+      const content = "Configuration: " + JSON.stringify({ [label]: value });
+      assert.equal(hasSecret(content), false, content);
+      const f = fixture();
+      f.s.content = content;
+      f.r.source.content_sha256 = hash(content);
+      assert.equal(f.records().length, 1);
+      assert.equal(hasSecret({ [label]: value }), false);
+    }
+  });
+}
+test("benign prose and fenced JSON remain importable", () => {
+  for (const content of [
+    'Configuration: {"nested":[{"note":"rotate credentials safely"}]} done',
+    "```json\n" + String.raw`{"n\u006fte":"benign","count":42}` + "\n```",
+    'Example: {"note":"brace } and quote \\\" and backslash \\\\"}; [1,2]',
+    'Use [placeholder] and {template} in prose.',
+    'Configuration: ' + JSON.stringify(JSON.stringify({ note: 'quote " and slash \\ and braces {}' })),
+    'Prose "ordinary quoted text" and "another string".',
+    'Configuration: {"nested":[{"password": ""}, {"token": null}]}',
+  ]) {
+    assert.equal(hasSecret(content), false, content);
+    const f = fixture();
+    f.s.content = content;
+    f.r.source.content_sha256 = hash(content);
+    assert.equal(f.records().length, 1);
+  }
+});
+test("embedded JSON screening budgets fail closed", () => {
+  for (const content of [
+    "x".repeat(1_000_001),
+    "Example: " + "{} ".repeat(257),
+    "Example: " + '"benign" '.repeat(257),
+    "Example: " + '"unterminated\\q '.repeat(257),
+    "Example: " + "[".repeat(40) + "0" + "]".repeat(40),
+    "Example: " + "[x ".repeat(30) + "x".repeat(40_000),
+    "Example: " + JSON.stringify(Array(10_001).fill(0)),
+  ]) {
+    assert.equal(hasSecret(content), true);
+    const f = fixture();
+    f.s.content = content;
+    assertSecretRejectedBeforeFingerprint(f);
+  }
+  assert.equal(hasSecret(["x".repeat(600_000), "x".repeat(600_000)]), true);
+  assert.equal(hasSecret(Array(10_001).fill(0)), true);
+});
+
+test("accepted content keeps exact deterministic fingerprints and dedup identity", () => {
+  const f = fixture();
+  const original = f.records()[0];
+  assert.equal(original.item.metadata.source_capture.content_sha256, hash(f.s.content));
+  assert.equal(f.records()[0].item.ref, original.item.ref);
+  for (const suffix of [" ", "\n", " — more Unicode"]) {
+    const changed = fixture();
+    changed.s.content += suffix;
+    // Exact content mismatch is still rejected, without normalizing whitespace.
+    assert.throws(() => changed.records(), /Preflight/);
+    changed.r.source.content_sha256 = hash(changed.s.content);
+    const accepted = changed.records()[0];
+    assert.equal(accepted.item.content, changed.s.content);
+    assert.equal(accepted.item.metadata.source_capture.content_sha256, hash(changed.s.content));
+    assert.notEqual(accepted.item.ref, original.item.ref);
+    assert.equal(changed.records()[0].item.ref, accepted.item.ref);
+  }
 });
