@@ -65,6 +65,24 @@ function fixture() {
   };
   return { s, r, m, records: () => prepare(m) };
 }
+// A non-enumerable sentinel lets secret screening inspect the complete record,
+// but fails if preflight reaches digest verification before rejecting it.
+function assertSecretRejectedBeforeFingerprint(f) {
+  let reads = 0;
+  Object.defineProperty(f.r.source, "content_sha256", {
+    configurable: true,
+    enumerable: false,
+    get() {
+      reads++;
+      throw new Error("Rejected record reached fingerprint verification");
+    },
+  });
+  assert.throws(() => f.records(), {
+    name: "Error",
+    message: "Preflight validation failed; inspect private inputs",
+  });
+  assert.equal(reads, 0);
+}
 function server({ uncertain = false, denied = false } = {}) {
   const data = [];
   let calls = 0;
@@ -137,7 +155,7 @@ for (const [name, mutate] of Object.entries({
   expiry: (f) => (f.s.valid_until = "2027-01-01"),
   secret: (f) => {
     f.s.content = "password: synthetic-long-secret";
-    f.r.source.content_sha256 = hash(f.s.content);
+    assertSecretRejectedBeforeFingerprint(f);
   },
   duplicate: (f) => {
     f.m.records.push(f.r);
@@ -526,9 +544,8 @@ for (const content of [
   test("JSON secret content is rejected before import: " + content.slice(0, 30), () => {
     const f = fixture();
     f.s.content = content;
-    f.r.source.content_sha256 = hash(content);
     assert.ok(hasSecret(content));
-    assert.throws(() => f.records(), /Preflight/);
+    assertSecretRejectedBeforeFingerprint(f);
   });
 }
 test("structured metadata and provenance secrets fail closed", () => {
@@ -537,7 +554,7 @@ test("structured metadata and provenance secrets fail closed", () => {
     (field === "metadata" ? f.s : f.r.source)[field] = {
       nested: [{ password: "synthetic-long-secret" }],
     };
-    assert.throws(() => f.records(), /Preflight/);
+    assertSecretRejectedBeforeFingerprint(f);
   }
 });
 test("benign JSON remains accepted; excessive nesting fails closed", () => {
@@ -564,8 +581,7 @@ for (const [name, content] of [
     assert.equal(hasSecret(content), true);
     const f = fixture();
     f.s.content = content;
-    f.r.source.content_sha256 = hash(content);
-    assert.throws(() => f.records(), /Preflight/);
+    assertSecretRejectedBeforeFingerprint(f);
   });
 }
 for (const [name, content] of [
@@ -581,8 +597,7 @@ for (const [name, content] of [
     assert.equal(hasSecret(content), true);
     const f = fixture();
     f.s.content = content;
-    f.r.source.content_sha256 = hash(content);
-    assert.throws(() => f.records(), /Preflight/);
+    assertSecretRejectedBeforeFingerprint(f);
   });
 }
 // Synthetic assignments cover each supported credential label and both quote styles.
@@ -596,7 +611,7 @@ for (const label of ["password", "passwd", "apikey", "api_key", "api-key", "api 
             assert.equal(hasSecret(content), true, content);
             const f = fixture();
             f.s.content = content;
-            f.r.source.content_sha256 = hash(content);
+            assertSecretRejectedBeforeFingerprint(f);
             assert.throws(() => f.records(), {
               name: "Error",
               message: "Preflight validation failed; inspect private inputs",
@@ -648,9 +663,27 @@ test("embedded JSON screening budgets fail closed", () => {
     assert.equal(hasSecret(content), true);
     const f = fixture();
     f.s.content = content;
-    f.r.source.content_sha256 = hash(content);
-    assert.throws(() => f.records(), /Preflight/);
+    assertSecretRejectedBeforeFingerprint(f);
   }
   assert.equal(hasSecret(["x".repeat(600_000), "x".repeat(600_000)]), true);
   assert.equal(hasSecret(Array(10_001).fill(0)), true);
+});
+
+test("accepted content keeps exact deterministic fingerprints and dedup identity", () => {
+  const f = fixture();
+  const original = f.records()[0];
+  assert.equal(original.item.metadata.source_capture.content_sha256, hash(f.s.content));
+  assert.equal(f.records()[0].item.ref, original.item.ref);
+  for (const suffix of [" ", "\n", " — more Unicode"]) {
+    const changed = fixture();
+    changed.s.content += suffix;
+    // Exact content mismatch is still rejected, without normalizing whitespace.
+    assert.throws(() => changed.records(), /Preflight/);
+    changed.r.source.content_sha256 = hash(changed.s.content);
+    const accepted = changed.records()[0];
+    assert.equal(accepted.item.content, changed.s.content);
+    assert.equal(accepted.item.metadata.source_capture.content_sha256, hash(changed.s.content));
+    assert.notEqual(accepted.item.ref, original.item.ref);
+    assert.equal(changed.records()[0].item.ref, accepted.item.ref);
+  }
 });

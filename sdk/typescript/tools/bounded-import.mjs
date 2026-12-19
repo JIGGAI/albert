@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+// Deterministic content/identity fingerprint, not password storage.
 export const hash = (value) => createHash("sha256").update(value).digest("hex");
 const uuid = (value) => {
   const h = hash(value);
@@ -187,6 +188,9 @@ export function prepare(plan) {
       Array.isArray(source.provenance)
     )
       fail();
+    // Reject sensitive records before reading/verifying content fingerprints.
+    // Rejected content must never need a digest, including in preflight tests.
+    if (hasSecret(record)) fail();
     const identity = JSON.stringify([source.namespace, source.key]);
     if (seen.has(identity)) fail();
     seen.add(identity);
@@ -222,8 +226,7 @@ export function prepare(plan) {
           Array.isArray(memory.metadata))) ||
       [memory.project_ref, memory.task_ref, memory.run_ref].some(
         (scope) => scope != null && (typeof scope !== "string" || !scope.trim()),
-      ) ||
-      hasSecret(record)
+      )
     )
       fail();
     const provenance = {
