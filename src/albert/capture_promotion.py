@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from albert.classifier import is_request_text
+from albert.control_markers import is_control_marker
 from albert.memory_safety import apply_memory_safety
 from albert.models import AuditEvent, CaptureCheckpoint, CaptureEvent, Episode, Memory, utcnow
 from albert.recorder import current_recorder
@@ -99,6 +100,7 @@ def _durable(event: CaptureEvent) -> bool:
     return bool(
         event.event_class in _DURABLE_CLASSES
         and len(content) >= 12
+        and not is_control_marker(content)
         and not _CHATTER.match(content)
         and not (event.event_class == "user_goal" and _CONTINUATION.match(content))
     )

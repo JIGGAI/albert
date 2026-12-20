@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from albert.capture_security import screen_capture
+from albert.control_markers import is_control_marker
 from albert.db import get_session
 from albert.models import (
     CaptureCheckpoint,
@@ -523,9 +524,15 @@ def _stage_event(
     )
     session.add(episode)
     session.flush()
-    job = enqueue(session, auth.organization_id, "enrich_episode", {"episode_id": str(episode.id)})
-    session.flush()
-    episode.enrichment_job_id = job.id
+    # Preserve ordering, idempotency and raw retention, without indexing control replies.
+    if is_control_marker(data.content):
+        episode.enrichment_status = "complete"
+    else:
+        job = enqueue(
+            session, auth.organization_id, "enrich_episode", {"episode_id": str(episode.id)}
+        )
+        session.flush()
+        episode.enrichment_job_id = job.id
     event = CaptureEvent(
         id=event_id,
         session_id=capture_session.id,

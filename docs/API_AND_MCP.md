@@ -193,6 +193,15 @@ same key with a different body is a 409. Sessions belong to the principal that
 started them; another principal gets 404. Once ended, a session accepts no more
 events.
 
+**Standalone control replies are not memories.** After trimming surrounding
+whitespace, exact `NO_REPLY` and `HEARTBEAT_OK` bodies are retained as raw
+capture events/episodes for ordering, retries and normal retention, but do not
+queue capture enrichment, create indexed memories or get promoted by
+checkpoints. Direct episode enrichment applies the same guard. Their indexing
+state is `complete`, with `searchable: false` and no `memory_id`. Quoted markers,
+mixed prose, case variants and `NO REPLY` are not filtered. This does not
+retroactively delete existing records.
+
 **Checkpoints promote durable events.** A checkpoint queues a job that turns
 the session's durable events into searchable memories: `user_goal`,
 `assistant_outcome`, `selected_tool_outcome`, `decision`, `correction`,
