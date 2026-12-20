@@ -589,6 +589,8 @@ def _short_error(value: str | None) -> str | None:
 
 
 def indexing_status(session: Session, episode: Episode) -> IndexingStatus:
+    from albert.control_markers import is_control_marker
+
     job = session.get(Job, episode.enrichment_job_id) if episode.enrichment_job_id else None
     attempt = job.attempts if job is not None else 0
     if episode.enrichment_status == "complete":
@@ -600,7 +602,7 @@ def indexing_status(session: Session, episode: Episode) -> IndexingStatus:
         )
         return IndexingStatus(
             state="complete",
-            searchable=True,
+            searchable=not is_control_marker(episode.content),
             attempt=attempt,
             max_attempts=MAX_JOB_ATTEMPTS,
             memory_id=memory_id,
@@ -1298,8 +1300,16 @@ def _index_episode_before_classification(
 
 
 def enrich_episode(session: Session, episode_id: UUID) -> None:
+    from albert.control_markers import is_control_marker
+
     episode = session.get(Episode, episode_id)
     if episode is None or episode.deleted_at is not None or episode.enrichment_status == "complete":
+        return
+    if is_control_marker(episode.content):
+        # Direct episodes and already queued capture jobs must also skip indexing.
+        episode.enrichment_status = "complete"
+        episode.enrichment_error = None
+        session.commit()
         return
     if episode.extra.get("capture_promotion_decision") == "discard":
         episode.enrichment_status = "complete"
